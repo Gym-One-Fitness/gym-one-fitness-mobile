@@ -3,3 +3,28 @@
 !.env.example
 Thumbs.db
 .DS_Store
+
+node_modules/
+.expo/
+dist/
+coverage/
+*.tsbuildinfo
+expo-env.d.ts
+npm-debug.log*
+
+# Native projects are generated from app.config.ts
+/ios/
+/android/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+credentials.json
+google-services.json
+GoogleService-Info.plist
+
+# API output is generated from the local ASP.NET OpenAPI document
+/openapi.json
+/src/api/generated/*
+!/src/api/generated/.gitkeep
