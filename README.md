@@ -4,6 +4,6 @@ The iOS and Android app is the first planned way for members to use Gym One Fitn
 
 Other planned features include a digital membership card, class and personal training bookings, progress tracking, optional leaderboards and achievements. Bookings need confirmation from the shared API.
 
-React Native with Expo and TypeScript is the proposed stack. The repository currently contains a placeholder for source code. There is no runnable build yet.
+The app will use React Native, Expo, TypeScript and Expo Router. OpenID Connect through Duende IdentityServer will support external sign-in. The repository currently contains a placeholder for source code. There is no runnable build yet.
 
 [Requirements](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/requirements.md) · [Technology plan](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/technology-planning.md) · [Shared API contracts](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/tree/main/contracts)
