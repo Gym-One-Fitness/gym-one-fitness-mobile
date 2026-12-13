@@ -1,11 +1,9 @@
-# Gym One Fitness mobile app
+# Gym One Fitness · Mobile
 
-This repository will house the member app. Application source belongs in `src/` once the framework and navigation conventions are selected.
+The iOS and Android app is the first planned way for members to use Gym One Fitness. Members will be able to follow a trainer’s plan, log a session without signal and sync their results when they reconnect.
 
-| Area | First workflow |
-| --- | --- |
-| Account | Activate an invitation, sign in, and recover access. |
-| Timetable | Browse upcoming sessions and see session details and availability. |
-| Bookings | Book a session, view upcoming bookings and session changes, and cancel within the gym’s policy. |
+Other planned features include a digital membership card, class and personal training bookings, progress tracking, optional leaderboards and achievements. Bookings need confirmation from the shared API.
 
-The first mobile milestone is to book a session using the same timetable and booking data as the web app. Confirm supported platforms and the pilot distribution route during discovery. The product brief and API contract are in the [project repository](https://github.com/Gym-One-Fitness/gym-one-fitness).
+React Native with Expo and TypeScript is the proposed stack. The repository currently contains a placeholder for source code. There is no runnable build yet.
+
+[Requirements](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/requirements.md) · [Technology plan](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/technology-planning.md) · [Shared API contracts](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/tree/main/contracts)
