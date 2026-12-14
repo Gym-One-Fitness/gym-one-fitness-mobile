@@ -1,6 +1,26 @@
 import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
 import { AccessibilityInfo } from 'react-native';
 
+import { accountStorage } from '@/database/accountStorage';
+
+jest.mock('@/database/accountStorage', () => ({ accountStorage: jest.fn() }));
+
+const storage = {
+  status: jest.fn(),
+  saveExample: jest.fn(),
+  signOut: jest.fn(),
+  readRefreshToken: jest.fn(),
+  saveRefreshToken: jest.fn(),
+};
+
+beforeEach(() => {
+  for (const method of Object.values(storage)) method.mockReset();
+  jest.mocked(accountStorage).mockReturnValue(storage);
+  storage.status.mockResolvedValue('empty');
+  storage.saveExample.mockResolvedValue('pending');
+  storage.signOut.mockResolvedValue('signedOut');
+});
+
 function press(name: string) {
   return fireEvent.press(screen.getByRole('button', { name }));
 }
@@ -124,4 +144,37 @@ test('cancelling restores Sign in focus, then loading and success each receive f
   await frame();
   expect(focus).toHaveBeenCalledTimes(2);
   expect(lastFocus()).toBe('Account loaded');
+});
+
+test('pending work requires explicit discard and cancelling keeps the preview open', async () => {
+  await renderRouter('./src/app', { initialUrl: '/account' });
+  await press('Save example entry');
+  expect(screen.getByText(/waiting to sync/)).toBeVisible();
+  storage.signOut.mockResolvedValueOnce('pending').mockResolvedValueOnce('pending');
+  await press('Sign out');
+  expect(screen.getByRole('header', { name: /One entry has not synced/ })).toBeVisible();
+  await press('Keep data and stay signed in');
+  expect(screen.getByText(/waiting to sync/)).toBeVisible();
+  expect(storage.signOut).toHaveBeenCalledTimes(1);
+  expect(storage.signOut).toHaveBeenCalledWith(false);
+  await press('Sign out');
+  await press('Discard and sign out');
+  expect(storage.signOut).toHaveBeenLastCalledWith(true);
+  expect(screen).toHavePathname('/');
+});
+
+test('switching accounts hides pending work and a locked account offers retry before discard', async () => {
+  storage.status.mockResolvedValueOnce('pending').mockResolvedValueOnce('locked');
+  storage.signOut.mockResolvedValueOnce('locked');
+  await renderRouter('./src/app', { initialUrl: '/account' });
+  expect(screen.getByText(/waiting to sync/)).toBeVisible();
+  await press('Switch fictional account');
+  expect(screen.queryByText(/waiting to sync/)).toBeNull();
+  expect(screen.getByText(/cannot unlock/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Save example entry' })).toBeNull();
+  await press('Sign out');
+  expect(screen.getByRole('header', { name: /may include unsynchronised entries/ })).toBeVisible();
+  await press('Back');
+  await press('Try again');
+  expect(screen.getByText(/No pending entries/)).toBeVisible();
 });

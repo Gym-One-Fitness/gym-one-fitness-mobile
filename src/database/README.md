@@ -1,3 +1,41 @@
 # Device storage
 
-Keep account-specific migrations and offline workout persistence here. SQLCipher support is enabled in the Expo build. Opening an encrypted database still requires a key and an account lifecycle. Keep credentials in SecureStore and exclude health reports from the workout cache.
+[Mobile #4](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/4) covers the local storage foundation for OFF-001–OFF-004, AUTH-017 and SEC-003. Only the fictional example is implemented. Real sign-in, server-side revocation, workout logging, permission checks on reconnect and uploads are separate work.
+
+## Account boundaries
+
+Use the stable account ID from the [account contract](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/tree/dev/contracts) and the environment. The preview and automated checks have separate namespaces. A hash of both inputs selects a database filename and two SecureStore items. Each database has a random 32-byte key. Only the authentication client should read refresh credentials. Keep credentials out of React state, logs and SQLite. Never save health reports in this cache.
+
+The storage module serialises access and closes each SQLCipher connection after use. It requires a cipher before creating a table. Repeating **Save example entry** uses the same row ID. Sign-out checks for pending entries again before removing the refresh credential, database and key.
+
+If the file exists but the key is missing or cannot unlock it, the app preserves the file. **Try again** checks for access without replacing the key. **Sign out** warns that local data may include unsynchronised changes. **Keep data and stay signed in** cancels deletion. **Discard and sign out** permanently removes local data for this account. A subsequent save creates a new key. A permanently lost key means the original entry cannot be recovered.
+
+## Repeat the native checks
+
+Install the [development builds](../../README.md#launch-locally) first. Start a dedicated Metro session from the mobile repository on a free port. Use a simulator and an emulator with only fictional data.
+
+```sh
+CI=1 EXPO_PUBLIC_STORAGE_CHECK=1 npm start -- --localhost --port 8084
+```
+
+In another terminal, run the commands for each platform twice. Wait for Metro to report `ready for cold restart` before the second launch. Expect `passed restart, isolation, sign-out and key recovery` on the second launch. The check clears its own fixtures on success. Stop Metro and restart with `npm start` afterwards.
+
+```sh
+# iOS
+xcrun simctl launch --terminate-running-process booted uk.co.gymonefitness.mobile --initialUrl http://127.0.0.1:8084
+
+# Android
+adb -e reverse tcp:8084 tcp:8084
+adb -e shell am start -W -S -a android.intent.action.VIEW -d 'exp+gym-one-fitness-mobile://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8084' uk.co.gymonefitness.mobile
+```
+
+### Results on 14 December 2026
+
+Both the iPhone 17 simulator on iOS 26.5 and the Pixel 9 emulator on Android API 37 passed the following checks in native debug builds.
+
+- The pending entry and a fictional refresh credential survived process termination. The database had no plaintext SQLite header.
+- The second account saw neither the first entry nor its credential. Its key could not unlock the first database.
+- Unconfirmed sign-out preserved pending data. Confirmed sign-out removed the first database, key and credential and left the second entry intact.
+- Removing the second key blocked saving and unconfirmed deletion. Restoring the key made the original entry readable again. Confirmed deletion allowed a fresh save.
+
+Run `npm run check` and `npm test -- --preset jest-expo/android` for the automated storage and screen tests. These use mocked native services. Only the development builds exercise SQLCipher and SecureStore on each platform.

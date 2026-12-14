@@ -82,3 +82,13 @@ The reusable text field accepts a label, hint, correction and native input ref. 
 - iPhone 17 simulator, iOS 26.5. The app connected to Metro and stayed running with dark appearance and the largest accessibility text setting.
 - Pixel 9 emulator, Android API 37. The accessibility tree exposed named buttons and the selected appearance. The Back label initially wrapped at default scale. After the layout fix the control measured 64 × 48 logical units. A double tap on **Try again** reached the account. At 200% text the full fictional ID occupied two lines and **Sign out** remained available.
 - Automated tests check focus events, loading and retry announcements, error recovery, button states and field validation. Manual VoiceOver and TalkBack speech, swipe order and visual clipping checks remain open. Use the [manual acceptance steps](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/31cb5e564b4bfdbe14a9c793c972be0749be9b82/design/README.md#manual-acceptance) before sign-off.
+
+## Encrypted storage preview
+
+[Mobile #4](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/4) adds a fictional pending entry to the local account preview. Rebuild the native client after installing the dependencies.
+
+1. Choose **Sign in** and **Save example entry**. Close the app, relaunch it and sign in again. The pending entry should still be there.
+2. Choose **Switch fictional account**. The second account starts empty. Switch back to see the first entry again.
+3. Choose **Sign out**. The warning explains that the entry has not synced and will be permanently deleted. Choose **Keep data and stay signed in** to cancel or **Discard and sign out** to clear this account on the device. Back from the preview leaves the saved entry in place.
+
+See [device storage](src/database/README.md) for the CLI checks, key recovery and results. The preview does not upload data or contact an identity service.

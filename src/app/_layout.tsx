@@ -6,6 +6,10 @@ import { View } from 'react-native';
 
 import { themeVariables, useThemeName } from '@/ui/theme';
 
+if (__DEV__ && process.env.EXPO_PUBLIC_STORAGE_CHECK === '1') {
+  void import('@/database/verifyStorage').then(({ verifyStorage }) => verifyStorage());
+}
+
 export const unstable_settings = { anchor: 'index' };
 
 export default function RootLayout() {
