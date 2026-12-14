@@ -11,7 +11,7 @@ const config: ExpoConfig = {
   android: { package: 'uk.co.gymonefitness.mobile' },
   plugins: [
     'expo-router',
-    'expo-dev-client',
+    ['expo-dev-client', { skipOnboarding: true, showMenuAtLaunch: false, toolsButton: false }],
     'expo-secure-store',
     ['expo-local-authentication', {
       faceIDPermission: 'Use Face ID to unlock your Gym One Fitness account.',
