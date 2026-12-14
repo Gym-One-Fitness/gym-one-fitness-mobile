@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests",
     "test": "jest --runInBand",
-    "check": "npm run typecheck && npm run lint && npm test",
+    "check": "npm run typecheck && npm run lint && node --test tests/architecture.test.cjs && npm test",
     "api:generate": "orval",
     "test:e2e": "maestro test .maestro/smoke.yaml"
   },
