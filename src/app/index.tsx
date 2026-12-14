@@ -8,6 +8,7 @@ export default function SignedOutRoute() {
       title="You’re signed out"
       description="Sign in to preview a fictional account. You won’t need an email address or password."
       action="Sign in"
+      onOptions={() => router.navigate('/preview')}
       onPress={() => router.navigate('/loading')}
     />
   );

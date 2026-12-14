@@ -1,22 +1,21 @@
-import { router, useFocusEffect } from 'expo-router';
-import { useCallback } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
 
-import { ShellScreen } from '@/features/foundation/ShellScreen';
+import { AccountPreview } from '@/features/foundation/AccountPreview';
+
+function showAccount() {
+  router.replace('/account');
+}
 
 export default function LoadingRoute() {
-  // Simulate a local read until the staging client replaces this preview.
-  useFocusEffect(useCallback(() => {
-    const timer = setTimeout(() => router.replace('/account'), 1800);
-    return () => clearTimeout(timer);
-  }, []));
+  const { result } = useLocalSearchParams();
+  const failure = result === 'offline' || result === 'expired' || result === 'denied'
+    ? result : undefined;
 
   return (
-    <ShellScreen
-      title="Loading your account"
-      description="Opening the preview…"
-      action="Back"
-      onPress={() => router.dismissTo('/')}
-      busy
+    <AccountPreview
+      result={failure}
+      onCancel={() => router.dismissTo('/')}
+      onLoaded={showAccount}
     />
   );
 }

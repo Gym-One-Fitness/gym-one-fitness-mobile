@@ -2,17 +2,22 @@ import '../../global.css';
 
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useColorScheme } from 'react-native';
+import { View } from 'react-native';
+
+import { themeVariables, useThemeName } from '@/ui/theme';
 
 export const unstable_settings = { anchor: 'index' };
 
 export default function RootLayout() {
-  const dark = useColorScheme() === 'dark';
+  const theme = useThemeName();
+  const dark = theme === 'dark';
 
   return (
     <ThemeProvider value={dark ? DarkTheme : DefaultTheme}>
-      <StatusBar style="auto" />
-      <Stack screenOptions={{ headerShown: false, animation: 'none' }} />
+      <View className="flex-1" style={themeVariables[theme]}>
+        <StatusBar style={dark ? 'light' : 'dark'} />
+        <Stack screenOptions={{ headerShown: false, animation: 'none' }} />
+      </View>
     </ThemeProvider>
   );
 }

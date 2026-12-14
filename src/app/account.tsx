@@ -12,9 +12,9 @@ export default function AccountRoute() {
       onBack={() => router.dismissTo('/')}
       onPress={() => router.dismissTo('/')}
     >
-      <View className="mt-6 rounded-2xl bg-white p-4 dark:bg-[#19282F]">
-        <Text className="text-base font-semibold text-[#14252D] dark:text-[#F6FAFB]">Account ID</Text>
-        <Text selectable className="mt-1 text-base text-[#455963] dark:text-[#B5C8D1]">
+      <View className="gap-xs rounded-2xl bg-surface p-md">
+        <Text className="text-label text-text">Account ID</Text>
+        <Text selectable className="text-body text-muted">
           01a27100-0000-7000-8000-000000000001
         </Text>
       </View>

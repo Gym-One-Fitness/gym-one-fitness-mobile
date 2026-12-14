@@ -62,3 +62,23 @@ adb -e shell am start -W -n uk.co.gymonefitness.mobile/.MainActivity
 5. Open an unknown route such as `gymonefitness://missing` and use **Return to sign in**.
 
 [Mobile #2](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/2) covers APP-001 and MOB-001. See the [requirements](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/dev/requirements.md), [foundation screen conventions](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/dev/design/README.md) and [shared API contracts](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/tree/dev/contracts).
+
+## Accessible foundation controls
+
+[Mobile #3](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/3) covers APP-002 and ACC-001–ACC-004. The shared controls in [src/ui](src/ui) use a local copy of the [reviewed design tokens](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/31cb5e564b4bfdbe14a9c793c972be0749be9b82/design/tokens.json). Keep the snapshot in sync when adopting a new design revision.
+
+From **You’re signed out**, open **Preview options**. Choose **Follow system**, **Light** or **Dark** for this app session. Select a fictional failure to exercise its recovery action.
+
+| Example | Expected result |
+| --- | --- |
+| Connection error | **Try again** stays in place and becomes busy while one retry runs. Success moves focus to **Account loaded**. |
+| Sign-in required | The previous ID stays hidden. **Sign in** loads the fictional account. |
+| Access denied | **Sign out** returns to the signed-out screen without exposing an ID. |
+
+The reusable text field accepts a label, hint, correction and native input ref. Forms should focus the first invalid field through its ref on submission. The preview requires no credentials. Run `npm run check` and `npm test -- --preset jest-expo/android` for both test presets.
+
+### Device observations · 14 December 2026
+
+- iPhone 17 simulator, iOS 26.5. The app connected to Metro and stayed running with dark appearance and the largest accessibility text setting.
+- Pixel 9 emulator, Android API 37. The accessibility tree exposed named buttons and the selected appearance. The Back label initially wrapped at default scale. After the layout fix the control measured 64 × 48 logical units. A double tap on **Try again** reached the account. At 200% text the full fictional ID occupied two lines and **Sign out** remained available.
+- Automated tests check focus events, loading and retry announcements, error recovery, button states and field validation. Manual VoiceOver and TalkBack speech, swipe order and visual clipping checks remain open. Use the [manual acceptance steps](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/31cb5e564b4bfdbe14a9c793c972be0749be9b82/design/README.md#manual-acceptance) before sign-off.
