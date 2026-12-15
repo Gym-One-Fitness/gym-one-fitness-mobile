@@ -92,3 +92,10 @@ The reusable text field accepts a label, hint, correction and native input ref. 
 3. Choose **Sign out**. The warning explains that the entry has not synced and will be permanently deleted. Choose **Keep data and stay signed in** to cancel or **Discard and sign out** to clear this account on the device. Back from the preview leaves the saved entry in place.
 
 See [device storage](src/database/README.md) for the CLI checks, key recovery and results. The preview does not upload data or contact an identity service.
+
+## Rights and permissions
+
+All rights reserved. See [LICENSE](LICENSE). Commercial use and general
+reuse require a separate written agreement with the relevant rights
+holder. Third-party components retain their own terms. Public visibility
+also remains subject to GitHub's platform terms.
