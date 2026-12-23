@@ -8,7 +8,7 @@ title: "[Ticket] v0.1 — "
 
 ## Scope
 
-- Private AI audit ID and related handoff IDs where applicable. Keep prompt text in private docs.
+- AI audit ID and related handoff IDs where applicable, used only as cross-references. Keep prompts, register details and sensitive material out of this public repository.
 
 - Parent epic or story, milestone and affected repositories
 - Starting branch and base commit for each repository
@@ -46,4 +46,4 @@ Use passed, failed, blocked or unverified. Add a row per check. Record exact com
 - CI results for those commits and checks still outstanding
 - Security, privacy, compatibility and recovery impact where applicable
 - Remaining risks, blockers and next action
-- [Independent review](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/dev/docs/templates/independent-review.md) and revision reviewed
+- [Independent review](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/docs/templates/independent-review.md) and revision reviewed
