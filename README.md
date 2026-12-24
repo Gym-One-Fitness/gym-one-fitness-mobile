@@ -43,7 +43,7 @@ If Metro is already running for the other platform, add `--no-bundler` to the se
 
 ## Check a cold start
 
-After opening the development build against Metro once, leave Metro running. With one simulator or emulator running, use the corresponding pair of commands.
+After opening the development build against Metro once, leave Metro running. With one simulator or emulator running, use the corresponding pair of commands. On Android, map Metro's port to the emulator and reopen the development client URL so a cold start opens the shell instead of the Expo launcher.
 
 ```sh
 # iOS
@@ -51,8 +51,9 @@ xcrun simctl terminate booted uk.co.gymonefitness.mobile
 xcrun simctl launch booted uk.co.gymonefitness.mobile
 
 # Android
+adb -e reverse tcp:8081 tcp:8081
 adb -e shell am force-stop uk.co.gymonefitness.mobile
-adb -e shell am start -W -n uk.co.gymonefitness.mobile/.MainActivity
+adb -e shell am start -W -a android.intent.action.VIEW -d 'exp+gym-one-fitness-mobile://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8081' uk.co.gymonefitness.mobile
 ```
 
 1. Confirm **You’re signed out** and **Sign in** appear with no account details.
