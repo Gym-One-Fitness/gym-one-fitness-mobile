@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { metadata, checkIssue, checkReview, checkWaiver, checkCommit, checkManifest, isDocumentationOnly, ownerNominations } from './check-pr.mjs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { metadata, checkIssue, checkReview, checkWaiver, checkCommit, checkManifest, isDocumentationOnly, ownerNominations, run } from './check-pr.mjs';
 
 const repo = 'Gym-One-Fitness/gym-one-fitness-mobile';
 const audit = 'AI-2026-0037';
@@ -11,7 +14,7 @@ const body = [
   '## Verification', 'Unit tests passed', '## Risk and rollback', 'Revert the example',
   '## Independent review', 'Awaiting a fresh session'
 ].join('\n');
-const pr = { head: { ref: 'feature/7-example', sha: head, repo: { full_name: repo } }, base: { ref: 'dev' }, body, number: 7, html_url: 'https://github.com/' + repo + '/pull/7', issue_url: 'https://api.github.com/repos/' + repo + '/issues/7' };
+const pr = { head: { ref: 'feature/7-example', sha: head, repo: { full_name: repo } }, base: { ref: 'dev' }, body, number: 7, draft: false, state: 'open', html_url: 'https://github.com/' + repo + '/pull/7', issue_url: 'https://api.github.com/repos/' + repo + '/issues/7', changed_files: 1 };
 const review = { user: { id: 55795965 }, author_association: 'CONTRIBUTOR', body: 'Reviewer: Independent OpenCode\nRevision: ' + head + '\nVerdict: Ready' };
 
 test('branch, destination and issue must agree', () => {
@@ -177,4 +180,223 @@ test('documentation-only exemption covers prose and assets but no executable cha
     assert.equal(isDocumentationOnly([path]), false, path);
   }
   assert.throws(() => isDocumentationOnly([]));
+});
+
+function jsonResponse(value) {
+  return {
+    ok: true,
+    status: 200,
+    async json() { return value; },
+    async text() { return typeof value === 'string' ? value : JSON.stringify(value); },
+  };
+}
+
+function errorResponse(status) {
+  return {
+    ok: false,
+    status,
+    async json() { throw Error('Unexpected JSON read'); },
+    async text() { throw Error('Unexpected text read'); },
+  };
+}
+
+function fullBody(reviewValue, extra = '') {
+  return [
+    'Issue: #7', 'Audit: ' + audit, 'Risk: low', 'Review: ' + reviewValue,
+    '## Scope', 'Check fixture metadata', '## Acceptance evidence',
+    'AC1 passed on the fixture', 'AC2 passed on the fixture',
+    '## Verification', 'Node tests passed', '## Risk and rollback', 'Revert the fixture',
+    '## Independent review', 'Recorded in a review comment'
+  ].join('\n') + extra;
+}
+
+function api(path) {
+  return 'https://api.github.com/repos/' + repo + '/' + path;
+}
+
+function fixtureEnv(pullRequest) {
+  const dir = mkdtempSync(join(tmpdir(), 'mobile-pr-event-'));
+  const file = join(dir, 'event.json');
+  writeFileSync(file, JSON.stringify({ pull_request: pullRequest }));
+  return { dir, env: { GITHUB_EVENT_PATH: file, GITHUB_REPOSITORY: repo, GITHUB_TOKEN: 'fixture-token' } };
+}
+
+function routeFetch(routes) {
+  return async url => {
+    if (!(url in routes)) throw Error('Unexpected GitHub fixture request: ' + url);
+    return routes[url];
+  };
+}
+
+function commitRoute(message = 'Change fixture\n\nAI-Audit: ' + audit + '\nAI-Agent: OpenCode') {
+  return jsonResponse({ commit: { message } });
+}
+
+function openIssue() {
+  return jsonResponse({ state: 'open', milestone: {}, url: api('issues/7'), body: audit + '\n- [ ] AC1 — first\n- [ ] AC2 — second' });
+}
+
+const issueUrlMobile = api('issues/7');
+const prUrlMobile = 'https://github.com/' + repo + '/pull/7';
+const reviewMobile = {
+  user: { id: 55795965 },
+  author_association: 'CONTRIBUTOR',
+  issue_url: issueUrlMobile,
+  created_at: '2026-12-24T09:00:00Z',
+  body: 'Reviewer: Independent OpenCode\nRevision: ' + head + '\nVerdict: Ready',
+};
+
+test('engineering evidence workflow keeps draft metadata distinct and runs untrusted code read-only', () => {
+  const workflow = readFileSync('.github/workflows/engineering.yml', 'utf8');
+  assert.match(workflow, /on:\n  pull_request:\n/);
+  assert.doesNotMatch(workflow, /pull_request_target/);
+  assert.match(workflow, /name: \$\{\{ github\.event\.pull_request\.draft && 'Draft metadata \(not review evidence\)' \|\| 'Engineering evidence' \}\}/);
+  assert.match(workflow, /permissions:\n  contents: read\n  issues: read\n  pull-requests: read\n/);
+  assert.doesNotMatch(workflow, /^\s*[a-z-]+:\s*write\s*$/m);
+  assert.doesNotMatch(workflow, /write-all/);
+  assert.match(workflow, /persist-credentials: false/);
+  assert.doesNotMatch(workflow, /\$\{\{\s*secrets\./);
+  assert.match(workflow, /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
+});
+
+test('entry point validates a ready issue branch with a current trusted review', async () => {
+  const eventPr = { ...pr, body: fullBody(prUrlMobile + '#issuecomment-1234') };
+  const { dir, env } = fixtureEnv(eventPr);
+  const logs = [];
+  try {
+    await run({
+      env,
+      fetchImpl: routeFetch({
+        [api('pulls/7')]: jsonResponse(eventPr),
+        [api('issues/7')]: openIssue(),
+        [api('commits/' + head)]: commitRoute(),
+        [api('pulls/7/files?per_page=100')]: jsonResponse([{ filename: 'README.md' }]),
+        [api('issues/comments/1234')]: jsonResponse(reviewMobile),
+        [api('issues/7/comments?per_page=100')]: jsonResponse([]),
+      }),
+      log: line => logs.push(line),
+    });
+    assert.match(logs.join('\n'), /Review reference checked/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('draft metadata feedback is separate from current review evidence', async () => {
+  const draftPr = { ...pr, draft: true, body: fullBody('pending') };
+  const { dir, env } = fixtureEnv(draftPr);
+  const logs = [];
+  try {
+    await run({
+      env,
+      fetchImpl: routeFetch({
+        [api('pulls/7')]: jsonResponse(draftPr),
+        [api('issues/7')]: openIssue(),
+        [api('commits/' + head)]: commitRoute('Draft fixture\n\nAI-Audit: ' + audit + '\nAI-Agent: OpenCode'),
+      }),
+      log: line => logs.push(line),
+    });
+    assert.match(logs.join('\n'), /Draft metadata checked\. Not review evidence\./);
+    assert.doesNotMatch(logs.join('\n'), /Review reference checked/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('old draft events and changed revisions are rejected on an unchanged SHA', async () => {
+  const draftEvent = { ...pr, draft: true, body: fullBody('pending') };
+  const liveReady = { ...pr, draft: false, body: fullBody(prUrlMobile + '#issuecomment-1234') };
+  const oldDraft = fixtureEnv(draftEvent);
+  try {
+    await assert.rejects(
+      () => run({ env: oldDraft.env, fetchImpl: routeFetch({ [api('pulls/7')]: jsonResponse(liveReady) }), log: () => {} }),
+      /draft state changed since this event/
+    );
+  } finally {
+    rmSync(oldDraft.dir, { recursive: true, force: true });
+  }
+
+  const readyEvent = { ...pr, body: fullBody(prUrlMobile + '#issuecomment-1234') };
+  const liveDraft = { ...readyEvent, draft: true, body: fullBody('pending') };
+  const newDraft = fixtureEnv(readyEvent);
+  try {
+    await assert.rejects(
+      () => run({ env: newDraft.env, fetchImpl: routeFetch({ [api('pulls/7')]: jsonResponse(liveDraft) }), log: () => {} }),
+      /draft state changed since this event/
+    );
+  } finally {
+    rmSync(newDraft.dir, { recursive: true, force: true });
+  }
+
+  const movedHead = { ...readyEvent, head: { ...readyEvent.head, sha: 'c'.repeat(40) } };
+  const changed = fixtureEnv(readyEvent);
+  try {
+    await assert.rejects(
+      () => run({ env: changed.env, fetchImpl: routeFetch({ [api('pulls/7')]: jsonResponse(movedHead) }), log: () => {} }),
+      /head changed since this event/
+    );
+  } finally {
+    rmSync(changed.dir, { recursive: true, force: true });
+  }
+});
+
+test('withdrawn or deleted review evidence is refused on an unchanged SHA', async () => {
+  const eventPr = { ...pr, body: fullBody(prUrlMobile + '#issuecomment-1234') };
+  const { dir, env } = fixtureEnv(eventPr);
+  const withdrawn = { ...reviewMobile, body: reviewMobile.body.replace('Verdict: Ready', 'Verdict: Changes needed') };
+  const base = {
+    [api('pulls/7')]: jsonResponse(eventPr),
+    [api('issues/7')]: openIssue(),
+    [api('commits/' + head)]: commitRoute(),
+    [api('pulls/7/files?per_page=100')]: jsonResponse([{ filename: 'README.md' }]),
+    [api('issues/7/comments?per_page=100')]: jsonResponse([]),
+  };
+  try {
+    await assert.rejects(
+      () => run({ env, fetchImpl: routeFetch({ ...base, [api('issues/comments/1234')]: jsonResponse(withdrawn) }), log: () => {} }),
+      /Expected values|Verdict|Ready/i
+    );
+    await assert.rejects(
+      () => run({ env, fetchImpl: routeFetch({ ...base, [api('issues/comments/1234')]: errorResponse(404) }), log: () => {} }),
+      /GitHub read failed: 404/
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('superseded review evidence uses the current pull request body on an unchanged SHA', async () => {
+  const staleEvent = { ...pr, body: fullBody(prUrlMobile + '#issuecomment-1234') };
+  const current = { ...pr, body: fullBody(prUrlMobile + '#issuecomment-5678') };
+  const { dir, env } = fixtureEnv(staleEvent);
+  const superseded = { ...reviewMobile, body: reviewMobile.body.replace('Verdict: Ready', 'Verdict: Changes needed') };
+  const routes = {
+    [api('pulls/7')]: jsonResponse(current),
+    [api('issues/7')]: openIssue(),
+    [api('commits/' + head)]: commitRoute(),
+    [api('pulls/7/files?per_page=100')]: jsonResponse([{ filename: 'README.md' }]),
+    [api('issues/comments/1234')]: jsonResponse(reviewMobile),
+    [api('issues/comments/5678')]: jsonResponse({ ...superseded, id: 5678 }),
+    [api('issues/7/comments?per_page=100')]: jsonResponse([]),
+  };
+  try {
+    await assert.rejects(
+      () => run({ env, fetchImpl: routeFetch(routes), log: () => {} }),
+      /Expected values|Verdict|Ready/i
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an untrusted account claiming Owner is refused on production', () => {
+  const manifestUrl = 'https://github.com/' + repo + '/blob/' + head + '/releases/v0.1.0.json';
+  const prodPr = { ...pr, head: { ...pr.head, ref: 'test' }, base: { ref: 'main' }, body: body + '\nRelease: v0.1.0\nManifest: ' + manifestUrl };
+  const claim = {
+    ...reviewMobile,
+    user: { id: 1 },
+    author_association: 'COLLABORATOR',
+    body: 'Reviewer: Owner\nRevision: ' + head + '\nVerdict: Ready\nRelease: v0.1.0\nManifest: ' + manifestUrl + '\nCandidate: ' + head,
+  };
+  assert.throws(() => checkReview(claim, prodPr), /trusted repository maintainer/);
 });

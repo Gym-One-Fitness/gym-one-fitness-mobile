@@ -150,18 +150,24 @@ export function checkManifest(text, pr, release) {
   }
 }
 
-async function run() {
-  const pr = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request;
-  pr.body = (pr.body || '').replaceAll('\r\n', '\n');
-  const repo = process.env.GITHUB_REPOSITORY;
-  const { issue, audit, review, release, manifest } = metadata(pr, repo);
+export async function run({ env = process.env, fetchImpl = fetch, log = console.log } = {}) {
+  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')).pull_request;
+  const repo = env.GITHUB_REPOSITORY;
   async function get(path) {
-    const response = await fetch('https://api.github.com/repos/' + repo + '/' + path, {
-      headers: { Authorization: 'Bearer ' + process.env.GITHUB_TOKEN }, redirect: 'error'
+    const response = await fetchImpl('https://api.github.com/repos/' + repo + '/' + path, {
+      headers: { Authorization: 'Bearer ' + env.GITHUB_TOKEN }, redirect: 'error'
     });
     if (!response.ok) throw Error('GitHub read failed: ' + response.status);
     return response.json();
   }
+  const pr = await get('pulls/' + event.number);
+  pr.body = (pr.body || '').replaceAll('\r\n', '\n');
+  assert.equal(pr.state, 'open', 'Pull request must remain open');
+  assert.equal(pr.number, event.number, 'Pull request number changed');
+  assert.equal(pr.head.sha, event.head.sha, 'Pull request head changed since this event; rerun');
+  assert.equal(pr.base.ref, event.base.ref, 'Pull request base changed since this event; rerun');
+  assert.equal(Boolean(pr.draft), Boolean(event.draft), 'Pull request draft state changed since this event; rerun');
+  const { issue, audit, review, release, manifest } = metadata(pr, repo);
   const issueData = await get('issues/' + issue);
   checkIssue(issueData, audit, pr.body.split('## Acceptance evidence\n')[1].split('\n## ')[0], !pr.draft);
   if (pr.base.ref === 'dev') {
@@ -169,7 +175,7 @@ async function run() {
     checkCommit(commit.commit.message, audit);
   }
   if (pr.draft) {
-    console.log('Draft metadata checked. Independent review is outstanding.');
+    log('Draft metadata checked. Not review evidence. Independent review remains outstanding.');
     return;
   }
   const files = await get('pulls/' + pr.number + '/files?per_page=100');
@@ -177,7 +183,7 @@ async function run() {
   if (review === 'Not required (documentation-only)') {
     assert.equal(files.length, pr.changed_files, 'Refresh the changed file list');
     assert.ok(isDocumentationOnly(changedPaths), 'Documentation-only exemption applies only to non-executable documentation');
-    console.log('Documentation-only exemption checked. Confirm the changes contain no executable behaviour before merging.');
+    log('Documentation-only exemption checked. Confirm the changes contain no executable behaviour before merging.');
     return;
   }
   const prefix = pr.html_url + '#issuecomment-';
@@ -186,8 +192,8 @@ async function run() {
   assert.equal(comment.issue_url, pr.issue_url);
   if (/^Outcome: Owner review waiver$/m.test(comment.body || '')) {
     checkWaiver(comment, pr, audit);
-    if (pr.base.ref === 'main') await checkPinnedManifest(manifest, pr, release);
-    console.log('Owner review waiver checked. Verify outstanding findings, checks and protection before merging.');
+    if (pr.base.ref === 'main') await checkPinnedManifest(manifest, pr, release, fetchImpl, env.GITHUB_TOKEN);
+    log('Owner review waiver checked. Verify outstanding findings, checks and protection before merging.');
     return;
   }
   let nominations = [];
@@ -199,16 +205,16 @@ async function run() {
     nominations = ownerNominations([issueData, ...issueComments, ...prComments], comment.created_at);
   }
   checkReview(comment, pr, nominations);
-  if (pr.base.ref === 'main') await checkPinnedManifest(manifest, pr, release);
-  console.log('Review reference checked. Verify independence, release evidence and approval authority before merging.');
+  if (pr.base.ref === 'main') await checkPinnedManifest(manifest, pr, release, fetchImpl, env.GITHUB_TOKEN);
+  log('Review reference checked. Metadata only: verify the current review comment, independent review and branch protection before merging.');
 }
 
-async function checkPinnedManifest(manifest, pr, release) {
+async function checkPinnedManifest(manifest, pr, release, fetchImpl, token) {
   const [, sha, path] = /\/blob\/([0-9a-f]{40})\/(.+)$/.exec(manifest);
-  const response = await fetch('https://api.github.com/repos/' + MOBILE_REPO + '/contents/' + path + '?ref=' + sha, {
+  const response = await fetchImpl('https://api.github.com/repos/' + MOBILE_REPO + '/contents/' + path + '?ref=' + sha, {
     headers: {
       Accept: 'application/vnd.github.raw',
-      Authorization: 'Bearer ' + process.env.GITHUB_TOKEN,
+      Authorization: 'Bearer ' + token,
     },
     redirect: 'error'
   });
