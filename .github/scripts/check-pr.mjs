@@ -88,10 +88,19 @@ function evidenceResults(evidence) {
 }
 
 export function checkCommit(message, audit) {
-  const trailers = (message || '').trimEnd().split(/\n\s*\n/).pop().split('\n');
-  const values = key => trailers.filter(line => line.startsWith(key + ': ')).map(line => line.slice(key.length + 2).trim());
-  assert.deepEqual(values('AI-Audit'), [audit], 'Commit needs one AI-Audit trailer matching the branch');
-  assert.ok(values('AI-Agent').length === 1 && values('AI-Agent')[0], 'Commit needs an AI-Agent trailer');
+  const blocks = (message || '').replaceAll('\r\n', '\n').trimEnd().split(/\n\s*\n/);
+  assert.ok(blocks.length >= 2, 'Commit needs a final trailer block after the message');
+  const trailers = blocks.pop().split('\n');
+  assert.ok(trailers.every(line => /^[A-Za-z0-9-]+: .+$/.test(line)), 'Final block must contain only trailers');
+  const entries = trailers.map(line => {
+    const [, key, value] = /^([A-Za-z0-9-]+): (.+)$/.exec(line);
+    return { key, value: value.trim() };
+  });
+  const values = name => entries.filter(entry => entry.key.toLowerCase() === name.toLowerCase());
+  const audits = values('AI-Audit');
+  assert.ok(audits.length === 1 && audits[0].key === 'AI-Audit' && audits[0].value === audit, 'Commit needs one exact-case AI-Audit trailer matching the branch');
+  const agents = values('AI-Agent');
+  assert.ok(agents.length === 1 && agents[0].key === 'AI-Agent' && agents[0].value, 'Commit needs one exact-case non-empty AI-Agent trailer');
 }
 
 export function isDocumentationOnly(paths) {
@@ -160,6 +169,14 @@ export async function run({ env = process.env, fetchImpl = fetch, log = console.
     if (!response.ok) throw Error('GitHub read failed: ' + response.status);
     return response.json();
   }
+  async function getAll(path) {
+    const items = [];
+    for (let page = 1; ; page++) {
+      const batch = await get(path + '?per_page=100&page=' + page);
+      items.push(...batch);
+      if (batch.length < 100) return items;
+    }
+  }
   const pr = await get('pulls/' + event.number);
   pr.body = (pr.body || '').replaceAll('\r\n', '\n');
   assert.equal(pr.state, 'open', 'Pull request must remain open');
@@ -171,8 +188,9 @@ export async function run({ env = process.env, fetchImpl = fetch, log = console.
   const issueData = await get('issues/' + issue);
   checkIssue(issueData, audit, pr.body.split('## Acceptance evidence\n')[1].split('\n## ')[0], !pr.draft);
   if (pr.base.ref === 'dev') {
-    const commit = await get('commits/' + pr.head.sha);
-    checkCommit(commit.commit.message, audit);
+    const commits = await getAll('pulls/' + pr.number + '/commits');
+    assert.ok(commits.length > 0, 'Pull request needs at least one commit');
+    for (const { commit } of commits) checkCommit(commit.message, audit);
   }
   if (pr.draft) {
     log('Draft metadata checked. Not review evidence. Independent review remains outstanding.');
@@ -199,8 +217,8 @@ export async function run({ env = process.env, fetchImpl = fetch, log = console.
   let nominations = [];
   if (pr.base.ref !== 'main') {
     const [issueComments, prComments] = await Promise.all([
-      get('issues/' + issue + '/comments?per_page=100'),
-      get('issues/' + pr.number + '/comments?per_page=100'),
+      getAll('issues/' + issue + '/comments'),
+      getAll('issues/' + pr.number + '/comments'),
     ]);
     nominations = ownerNominations([issueData, ...issueComments, ...prComments], comment.created_at);
   }
