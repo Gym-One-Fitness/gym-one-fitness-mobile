@@ -13,6 +13,8 @@ npx expo install --check
 npm run check
 ```
 
+`npx expo install --check` compares the locked packages with Expo's current recommendations. On 25 December 2026 the [Foundation baseline](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/commit/5281f2c534a7b04214e89670d9c496576d85ec81) reported eight version mismatches after a clean install. If this check fails, record the packages and versions, keep the locked install for comparison and run the remaining checks separately. Review dependency changes and native rebuilds in a dedicated update.
+
 `npm run check` runs TypeScript, ESLint, [UI dependency checks](tests/architecture.test.cjs) and the default Jest preset. Also run `npm test -- --preset jest-expo/android` for Android. See the [engineering handoff](.github/ENGINEERING.md) and [build verification instructions](AGENTS.md) before submitting a change.
 
 | To investigate | Start here | Check |
