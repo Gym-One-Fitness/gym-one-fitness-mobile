@@ -4,7 +4,7 @@ The internal v0.1 shell runs on iOS and Android with React Native, Expo developm
 
 ## Prepare a checkout
 
-Use Node 22.21.0 from `.nvmrc` and npm. No environment file, signing secrets or backend are needed for the simulator and emulator.
+Start from `dev` for the internal build. Use Node 22.21.0 from [.nvmrc](.nvmrc) and npm. No environment file, signing secrets or backend are needed for the simulator and emulator. Run the following commands at the repository root. If you use a different Node version manager, select that version in place of `nvm use`.
 
 ```sh
 nvm use
@@ -13,7 +13,16 @@ npx expo install --check
 npm run check
 ```
 
-The last command runs TypeScript, ESLint and Jest. Tests use Expo Router and React Native Testing Library to exercise the actual routes in `src/app`. Screen content lives in `src/features/foundation`.
+`npx expo install --check` compares the locked packages with Expo's current recommendations. On 25 December 2026 the [Foundation baseline](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/commit/5281f2c534a7b04214e89670d9c496576d85ec81) reported eight version mismatches after a clean install. If this check fails, record the packages and versions, keep the locked install for comparison and run the remaining checks separately. Review dependency changes and native rebuilds in a dedicated update.
+
+`npm run check` runs TypeScript, ESLint, [UI dependency checks](tests/architecture.test.cjs) and the default Jest preset. Also run `npm test -- --preset jest-expo/android` for Android. See the [engineering handoff](.github/ENGINEERING.md) and [build verification instructions](AGENTS.md) before submitting a change.
+
+| To investigate | Start here | Check |
+| --- | --- | --- |
+| Navigation, Back and cancelled loading | [Expo Router routes](src/app) and [Foundation screens](src/features/foundation) | [Shell tests](tests/shell.test.tsx) |
+| Busy controls, validation and accessible names | [Shared UI](src/ui) | [Control tests](tests/controls.test.tsx) |
+| A pending entry, a locked database or interrupted sign-out | [Account storage](src/database/accountStorage.ts) | [Storage tests](tests/storage.test.tsx) and [native restart checks](src/database/README.md#repeat-the-native-checks) |
+| The future authenticated request | [Account client guide](src/api/README.md) | Generate against the approved contract in a disposable checkout. The preview works without this step. |
 
 ## Launch locally
 
@@ -62,11 +71,11 @@ adb -e shell am start -W -a android.intent.action.VIEW -d 'exp+gym-one-fitness-m
 4. Repeat and choose **Sign out**. System Back must not restore the preview.
 5. Open an unknown route such as `gymonefitness://missing` and use **Return to sign in**.
 
-[Mobile #2](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/2) covers APP-001 and MOB-001. See the [requirements](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/dev/requirements.md), [foundation screen conventions](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/dev/design/README.md) and [shared API contracts](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/tree/dev/contracts).
+[Mobile #2](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/2) covers APP-001 and MOB-001. See the [requirements](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/requirements.md), [Foundation screen conventions](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/design/README.md) and [shared API contracts](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/tree/main/contracts).
 
 ## Accessible foundation controls
 
-[Mobile #3](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/3) covers APP-002 and ACC-001–ACC-004. The shared controls in [src/ui](src/ui) use a local copy of the [reviewed design tokens](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/31cb5e564b4bfdbe14a9c793c972be0749be9b82/design/tokens.json). Keep the snapshot in sync when adopting a new design revision.
+[Mobile #3](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/3) covers APP-002 and ACC-001–ACC-004. The shared controls in [src/ui](src/ui) use a local copy of the [proposed Foundation tokens](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/31cb5e564b4bfdbe14a9c793c972be0749be9b82/design/tokens.json). Keep the snapshot in sync when adopting a new design revision.
 
 From **You’re signed out**, open **Preview options**. Choose **Follow system**, **Light** or **Dark** for this app session. Select a fictional failure to exercise its recovery action.
 

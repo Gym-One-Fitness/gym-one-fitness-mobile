@@ -4,11 +4,21 @@
 
 ## Account boundaries
 
-Use the stable account ID from the [account contract](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/tree/dev/contracts) and the environment. The preview and automated checks have separate namespaces. A hash of both inputs selects a database filename and two SecureStore items. Each database has a random 32-byte key. Only the authentication client should read refresh credentials. Keep credentials out of React state, logs and SQLite. Never save health reports in this cache.
+The [preview screen](../features/foundation/AccountScreen.tsx) uses fictional IDs in the `preview` environment. The native checks use a separate namespace. When connecting the [account client](../api/README.md), use the stable ID from the [account contract](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/contracts/README.md#foundation-account-read) and the environment. A hash of both inputs selects a database filename and two SecureStore items. Each database has a random 32-byte key. Only the authentication client should read refresh credentials. Keep credentials out of React state, logs and SQLite. Never save health reports in this cache.
 
 The storage module serialises access and closes each SQLCipher connection after use. It requires a cipher before creating a table. Repeating **Save example entry** uses the same row ID. Sign-out checks for pending entries again before removing the refresh credential, database and key.
 
 If the file exists but the key is missing or cannot unlock it, the app preserves the file. **Try again** checks for access without replacing the key. **Sign out** warns that local data may include unsynchronised changes. **Keep data and stay signed in** cancels deletion. **Discard and sign out** permanently removes local data for this account. A subsequent save creates a new key. A permanently lost key means the original entry cannot be recovered.
+
+### Diagnose a preview failure
+
+| Observation | What to check |
+| --- | --- |
+| A saved example appears to be missing | Return to the original fictional account on the same installation. Back and account switching leave its entry in place. Saving twice still shows one pending entry. There is no server copy. |
+| The account is locked | Preserve the installation and cancel deletion. Retry with the original key available. Reinstalling the app or clearing device storage can lose the only copy. |
+| Saving fails on a new build | Check that the installed development client was rebuilt with SQLCipher from [app.config.ts](../../app.config.ts). A Metro restart alone cannot add a native module. Storage refuses to write an unencrypted entry. |
+
+Report the platform, build, action and visible state. Keep database files, key material and credential values off the issue.
 
 ## Repeat the native checks
 
