@@ -2,7 +2,6 @@ import { z } from 'zod';
 
 import type { PublicAuthConfig } from '@/config/publicConfig';
 
-import { accountQueryKey } from './accountQueryScope';
 import { getCurrentAccount } from './generated/gymOne';
 
 export { accountQueryKey } from './accountQueryScope';

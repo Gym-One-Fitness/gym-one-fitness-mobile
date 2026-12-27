@@ -875,3 +875,39 @@ test('sign-out without an active in-memory session revokes any persisted refresh
   expect(storage.getIndex()).toBeNull();
   expect(service.getSnapshot()).toEqual({ status: 'signed-out', reason: 'signout-revoke-failed' });
 });
+
+test.each(['expiry', '401'] as const)(
+  'denied session sign-out uses the refreshed ID token after %s refresh',
+  async mode => {
+    const storage = createFakeStorage();
+    let clock = start;
+    let accountCalls = 0;
+    const fetchImpl = apiFetch((authorization) => {
+      accountCalls += 1;
+      if (accountCalls === 1) return response(200, { accountId });
+      if (mode === '401' && authorization === 'Bearer access-1') {
+        return response(401, problem(401, 'AUTHENTICATION_REQUIRED'));
+      }
+      return response(403, problem(403, 'ACCOUNT_ACCESS_DENIED'));
+    });
+    const { service, oidc } = createService({
+      storage,
+      fetchImpl,
+      now: () => clock,
+      oidc: {
+        refresh: jest.fn(async () => tokens({
+          accessToken: 'access-2',
+          refreshToken: 'refresh-2',
+          idToken: 'id-2',
+        })),
+      },
+    });
+    await service.signIn();
+    if (mode === 'expiry') clock += 16 * 60 * 1000;
+    await expect(service.loadAccount()).resolves.toEqual({ kind: 'denied', traceId: 'trace-1' });
+    expect(oidc.refresh).toHaveBeenCalledTimes(1);
+    await service.clearDenied();
+    expect(oidc.endSession).toHaveBeenCalledWith('id-2');
+    expect(service.getSnapshot()).toEqual({ status: 'signed-out' });
+  },
+);

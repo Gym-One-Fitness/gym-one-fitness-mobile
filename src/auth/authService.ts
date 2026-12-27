@@ -517,7 +517,7 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
           const refreshToken = await storage.readRefreshToken(session.scopeHash).catch(() => null);
           if (!current() || signal?.aborted) return { kind: 'sign-in-required' };
           deniedSession = {
-            idToken: session.idToken,
+            idToken: active?.idToken ?? session.idToken,
             refreshToken,
           };
           if (refreshToken) void revokeQuietly(refreshToken);
