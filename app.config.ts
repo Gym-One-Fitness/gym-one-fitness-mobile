@@ -79,6 +79,14 @@ export function resolveExpoConfig(env: Env = process.env) {
     redirectUri: fallback('EXPO_PUBLIC_REDIRECT_URI', defaults.callback),
     postLogoutRedirectUri: fallback('EXPO_PUBLIC_POST_LOGOUT_REDIRECT_URI', defaults.signedOut),
   };
+  const projectId = env.EAS_PROJECT_ID?.trim();
+  const owner = env.EAS_OWNER?.trim();
+
+  if (variant === 'test' && !projectId) throw new Error('EAS_PROJECT_ID is required for the test build.');
+  if (projectId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(projectId)) {
+    throw new Error('EAS_PROJECT_ID must be a project UUID.');
+  }
+  if (owner && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(owner)) throw new Error('EAS_OWNER is invalid.');
 
   if (auth) {
     if (!validOrigin(auth.apiOrigin, variant)) {
@@ -94,6 +102,7 @@ export function resolveExpoConfig(env: Env = process.env) {
 
   return {
     name: 'Gym One Fitness',
+    ...(owner ? { owner } : {}),
     slug: 'gym-one-fitness-mobile',
     version: '0.1.0',
     scheme: defaults.scheme,
@@ -116,6 +125,7 @@ export function resolveExpoConfig(env: Env = process.env) {
       appVariant: variant,
       authMode: auth ? 'live' : 'preview',
       auth: auth ?? null,
+      ...(projectId ? { eas: { projectId } } : {}),
     },
   };
 }

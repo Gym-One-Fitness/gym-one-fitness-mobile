@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { buildRecord, incomplete, markdown, run, sanitiseBuild } from '../scripts/record-build-evidence.mjs';
 
-const completed = platform => ({ id: `${platform}-8f3e6c2a-4a43-4d31-91f0-123456789abc`, status: 'FINISHED', accessToken: 'not-evidence' });
+const completed = platform => ({ id: `${platform}-8f3e6c2a-4a43-4d31-91f0-123456789abc`, status: 'FINISHED', expirationDate: '2027-01-31', accessToken: 'not-evidence' });
 
 test('build records retain only sanitised provenance and both platform build IDs', () => {
   const root = mkdtempSync(join(tmpdir(), 'gym-build-evidence-'));
@@ -14,7 +14,7 @@ test('build records retain only sanitised provenance and both platform build IDs
     const android = join(root, 'android.json');
     writeFileSync(ios, JSON.stringify([completed('ios')]));
     writeFileSync(android, JSON.stringify({ builds: [completed('android')] }));
-    assert.deepEqual(sanitiseBuild('ios', ios), { platform: 'ios', status: 'finished', buildId: `${'ios'}-8f3e6c2a-4a43-4d31-91f0-123456789abc` });
+    assert.deepEqual(sanitiseBuild('ios', ios), { platform: 'ios', status: 'finished', buildId: `${'ios'}-8f3e6c2a-4a43-4d31-91f0-123456789abc`, expiresAt: '2027-01-31' });
     const record = buildRecord({
       env: { GITHUB_SHA: 'a'.repeat(40), GITHUB_REPOSITORY: 'Gym-One-Fitness/gym-one-fitness-mobile', GITHUB_RUN_ID: '123', GITHUB_REF: 'refs/heads/test' },
       files: { ios, android },
@@ -28,12 +28,13 @@ test('build records retain only sanitised provenance and both platform build IDs
     assert.equal(record.contractRevision, readFileSync('openapi.rev', 'utf8').trim());
     assert.equal(record.nodeVersion, '22.21.0');
     assert.match(record.lockfileSha256, /^[0-9a-f]{64}$/);
-    assert.deepEqual(record.builds.map(build => [build.platform, build.status, build.buildId]), [
-      ['ios', 'finished', completed('ios').id], ['android', 'finished', completed('android').id],
+    assert.deepEqual(record.builds.map(build => [build.platform, build.status, build.buildId, build.expiresAt]), [
+      ['ios', 'finished', completed('ios').id, '2027-01-31'], ['android', 'finished', completed('android').id, '2027-01-31'],
     ]);
     assert.doesNotMatch(JSON.stringify(record), /not-evidence|accessToken/);
     const summary = markdown(record);
     assert.match(summary, /EAS build ID/);
+    assert.match(summary, /2027-01-31/);
     assert.match(summary, /docs\/release-runbook\.md#install-a-test-build/);
     assert.doesNotMatch(summary, /not-evidence/);
   } finally {
@@ -58,7 +59,18 @@ test('missing, invalid or failed builds remain explicit and fail complete eviden
     const output = join(root, 'record.json');
     assert.equal(run(['--allow-incomplete', '--output', output, ios, join(root, 'missing.json')], { ...process.env, GITHUB_SHA: 'a'.repeat(40) }), 0);
     assert.match(readFileSync(output, 'utf8'), /"status": "unavailable"/);
+    assert.equal(run(['--check', output], process.env), 1);
     assert.equal(run(['--output', join(root, 'complete.json'), ios, join(root, 'missing.json')], process.env), 1);
+    const completeOutput = join(root, 'complete-record.json');
+    assert.equal(run(['--output', completeOutput, ios, join(root, 'android.json')], process.env), 1);
+    assert.equal(run(['--check', completeOutput], process.env), 1);
+    const iosGood = join(root, 'ios-good.json');
+    const androidGood = join(root, 'android-good.json');
+    writeFileSync(iosGood, JSON.stringify(completed('ios')));
+    writeFileSync(androidGood, JSON.stringify(completed('android')));
+    const goodOutput = join(root, 'good-record.json');
+    assert.equal(run(['--output', goodOutput, iosGood, androidGood], process.env), 0);
+    assert.equal(run(['--check', goodOutput], process.env), 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

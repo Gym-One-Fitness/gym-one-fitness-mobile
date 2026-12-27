@@ -43,6 +43,8 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version-file: .nvmrc
+      - name: Install locked dependencies for local Expo config evaluation
+        run: npm ci
       - name: Guard the protected Test source and configuration
         run: |
           set -euo pipefail
@@ -58,24 +60,47 @@ jobs:
       - name: Build internal iOS Test app
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ vars.EAS_OWNER }}
+          EXPO_PUBLIC_API_ORIGIN: ${{ vars.EXPO_PUBLIC_API_ORIGIN }}
+          EXPO_PUBLIC_OIDC_ISSUER: ${{ vars.EXPO_PUBLIC_OIDC_ISSUER }}
+          EXPO_PUBLIC_OIDC_CLIENT_ID: ${{ vars.EXPO_PUBLIC_OIDC_CLIENT_ID }}
+          EXPO_PUBLIC_REDIRECT_URI: ${{ vars.EXPO_PUBLIC_REDIRECT_URI }}
+          EXPO_PUBLIC_POST_LOGOUT_REDIRECT_URI: ${{ vars.EXPO_PUBLIC_POST_LOGOUT_REDIRECT_URI }}
         run: |
           set -euo pipefail
           test -n "$EXPO_TOKEN"
+          for name in EAS_PROJECT_ID EXPO_PUBLIC_API_ORIGIN EXPO_PUBLIC_OIDC_ISSUER EXPO_PUBLIC_OIDC_CLIENT_ID EXPO_PUBLIC_REDIRECT_URI EXPO_PUBLIC_POST_LOGOUT_REDIRECT_URI; do
+            test -n "${!name:-}" || { echo "Missing protected Test configuration: ${name}" >&2; exit 1; }
+          done
           mkdir -p build-evidence
           eas whoami >/dev/null
           eas build --platform ios --profile test --non-interactive --wait --json > build-evidence/ios.json
       - name: Build internal Android Test app
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ vars.EAS_OWNER }}
+          EXPO_PUBLIC_API_ORIGIN: ${{ vars.EXPO_PUBLIC_API_ORIGIN }}
+          EXPO_PUBLIC_OIDC_ISSUER: ${{ vars.EXPO_PUBLIC_OIDC_ISSUER }}
+          EXPO_PUBLIC_OIDC_CLIENT_ID: ${{ vars.EXPO_PUBLIC_OIDC_CLIENT_ID }}
+          EXPO_PUBLIC_REDIRECT_URI: ${{ vars.EXPO_PUBLIC_REDIRECT_URI }}
+          EXPO_PUBLIC_POST_LOGOUT_REDIRECT_URI: ${{ vars.EXPO_PUBLIC_POST_LOGOUT_REDIRECT_URI }}
         run: |
           set -euo pipefail
           test -n "$EXPO_TOKEN"
+          for name in EAS_PROJECT_ID EXPO_PUBLIC_API_ORIGIN EXPO_PUBLIC_OIDC_ISSUER EXPO_PUBLIC_OIDC_CLIENT_ID EXPO_PUBLIC_REDIRECT_URI EXPO_PUBLIC_POST_LOGOUT_REDIRECT_URI; do
+            test -n "${!name:-}" || { echo "Missing protected Test configuration: ${name}" >&2; exit 1; }
+          done
           mkdir -p build-evidence
           eas whoami >/dev/null
           eas build --platform android --profile test --non-interactive --wait --json > build-evidence/android.json
       - name: Record build evidence
         if: always()
         run: node scripts/record-build-evidence.mjs --allow-incomplete --output build-evidence/record.json build-evidence/ios.json build-evidence/android.json
+      - name: Verify complete build evidence
+        if: success()
+        run: node scripts/record-build-evidence.mjs --check build-evidence/record.json
       - name: Publish sanitised build evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

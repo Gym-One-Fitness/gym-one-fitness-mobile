@@ -17,12 +17,21 @@ function readJSON(file) {
   }
 }
 
+function expiry(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(value) ? value : null;
+}
+
 export function sanitiseBuild(platform, file) {
   const build = readJSON(file);
-  if (!build || typeof build !== 'object') return { platform, status: 'unavailable', buildId: null };
+  if (!build || typeof build !== 'object') return { platform, status: 'unavailable', buildId: null, expiresAt: null };
   const status = typeof build.status === 'string' ? build.status.toLowerCase() : 'unknown';
   const buildId = typeof build.id === 'string' && /^[A-Za-z0-9-]{8,}$/.test(build.id) ? build.id : null;
-  return { platform, status, buildId };
+  return {
+    platform,
+    status,
+    buildId,
+    expiresAt: expiry(build.expirationDate ?? build.expiresAt ?? build.expirationTime),
+  };
 }
 
 export function buildRecord({ env = process.env, files = {}, now = new Date() } = {}) {
@@ -64,9 +73,9 @@ export function markdown(record) {
     `- Contract revision: \`${record.contractRevision}\``,
     `- Node: \`${record.nodeVersion}\`; lockfile SHA256 \`${record.lockfileSha256}\``,
     '',
-    '| Platform | EAS build ID | Status |',
-    '| --- | --- | --- |',
-    ...record.builds.map(build => `| ${build.platform} | ${build.buildId ?? 'unavailable'} | ${build.status} |`),
+    '| Platform | EAS build ID | Status | Expires |',
+    '| --- | --- | --- | --- |',
+    ...record.builds.map(build => `| ${build.platform} | ${build.buildId ?? 'unavailable'} | ${build.status} | ${build.expiresAt ?? 'not supplied'} |`),
     '',
     `Installation and rollback instructions: ${record.installationInstructions}. EAS distribution links are restricted to authorised testers; do not paste them into public issues or tickets.`,
     '',
@@ -75,6 +84,22 @@ export function markdown(record) {
 }
 
 export function run(argv = process.argv.slice(2), env = process.env) {
+  if (argv.includes('--check')) {
+    const file = argv[argv.indexOf('--check') + 1];
+    if (!file) {
+      console.error('Usage: node scripts/record-build-evidence.mjs --check <record.json>');
+      return 2;
+    }
+    try {
+      const record = JSON.parse(readFileSync(file, 'utf8'));
+      if (incomplete(record)) throw new Error('both platforms must be finished with build IDs');
+      console.log('Build evidence is complete for both platforms.');
+      return 0;
+    } catch (error) {
+      console.error(`Build evidence check failed: ${error.message}`);
+      return 1;
+    }
+  }
   const allowIncomplete = argv.includes('--allow-incomplete');
   const outputIndex = argv.indexOf('--output');
   const output = outputIndex >= 0 ? argv[outputIndex + 1] : null;
