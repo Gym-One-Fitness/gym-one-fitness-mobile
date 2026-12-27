@@ -49,6 +49,9 @@ function createFakeStorage(environment = 'development') {
     saveRefreshToken: async (hash, token) => { refresh.set(hash, token); },
     readRefreshToken: async hash => refresh.get(hash) ?? null,
     clearRefreshToken: async hash => { calls.clearRefreshToken.push(hash); refresh.delete(hash); },
+    clearRefreshTokenIfMatches: async (hash, token) => {
+      if (refresh.get(hash) === token) refresh.delete(hash);
+    },
     status: async hash => statuses.get(hash) ?? 'empty',
     signOut: async (hash, discard) => {
       calls.signOut.push([hash, discard]);
@@ -61,6 +64,12 @@ function createFakeStorage(environment = 'development') {
     readIndex: async () => index,
     saveIndex: async session => { index = session; },
     clearIndex: async () => { index = null; },
+    clearIndexIfMatches: async session => {
+      if (index && index.environment === session.environment && index.scopeHash === session.scopeHash
+        && index.signedInAt === session.signedInAt && index.lastRefreshAt === session.lastRefreshAt) {
+        index = null;
+      }
+    },
   };
   return {
     storage,
@@ -418,4 +427,276 @@ test('restore keeps credentials on transport failure and retry can recover', asy
   expect(storage.getIndex()).not.toBeNull();
   expect(await service.retry()).toEqual({ status: 'signed-in', accountId, sessionId: 'session-1' });
   expect(storage.refresh.get(hash)).toBe('refresh-2');
+});
+
+const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+test('cancelling while session-ID allocation is pending never publishes or stores credentials', async () => {
+  const storage = createFakeStorage();
+  const pendingId = deferred<string>();
+  const fetchImpl = apiFetch(() => response(200, { accountId }));
+  const { service, oidc } = createService({
+    storage,
+    fetchImpl,
+    now: () => start,
+    newSessionId: () => pendingId.promise,
+  });
+  const signing = service.signIn();
+  await flush();
+  expect(service.getSnapshot()).toEqual({ status: 'loading-account' });
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+  await service.cancelSignIn();
+  pendingId.resolve('late-session');
+  await signing;
+  expect(service.getSnapshot()).toEqual({ status: 'signed-out', reason: 'cancelled' });
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-1');
+});
+
+test('cancelling during a credential write removes owned credentials and revokes the token', async () => {
+  const storage = createFakeStorage();
+  const saveStarted = deferred<void>();
+  const releaseSave = deferred<void>();
+  const originalSave = storage.storage.saveRefreshToken;
+  storage.storage.saveRefreshToken = async (hash, token) => {
+    await originalSave(hash, token);
+    saveStarted.resolve();
+    await releaseSave.promise;
+  };
+  const { service, oidc } = createService({
+    storage,
+    fetchImpl: apiFetch(() => response(200, { accountId })),
+    now: () => start,
+  });
+  const signing = service.signIn();
+  await saveStarted.promise;
+  await service.cancelSignIn();
+  releaseSave.resolve();
+  await signing;
+  expect(service.getSnapshot()).toEqual({ status: 'signed-out', reason: 'cancelled' });
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-1');
+});
+
+test('cancelling restore while session-ID allocation is pending never publishes the restored session', async () => {
+  const storage = createFakeStorage();
+  const hash = createHash('sha256').update(JSON.stringify(['development', accountId])).digest('hex');
+  storage.setIndex({ version: 1, environment: 'development', scopeHash: hash, signedInAt: start - 1000, lastRefreshAt: start - 1000 });
+  storage.refresh.set(hash, 'refresh-1');
+  const pendingId = deferred<string>();
+  const { service, oidc } = createService({
+    storage,
+    fetchImpl: apiFetch(() => response(200, { accountId })),
+    now: () => start,
+    newSessionId: () => pendingId.promise,
+  });
+  const restoring = service.restore();
+  await flush();
+  expect(service.getSnapshot()).toEqual({ status: 'loading-account' });
+  await service.cancelSignIn();
+  pendingId.resolve('late-restore');
+  await restoring;
+  expect(service.getSnapshot()).toEqual({ status: 'signed-out', reason: 'cancelled' });
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-2');
+});
+
+test('a late account 200 after completed sign-out cannot return the former account', async () => {
+  const storage = createFakeStorage();
+  const pending = deferred<Response>();
+  let calls = 0;
+  const fetchImpl = apiFetch(() => {
+    calls += 1;
+    return calls === 1 ? response(200, { accountId }) : pending.promise;
+  });
+  const { service } = createService({ storage, fetchImpl, now: () => start });
+  await service.signIn();
+  const loading = service.loadAccount();
+  await flush();
+  expect(calls).toBe(2);
+  await expect(service.signOut()).resolves.toMatchObject({ kind: 'signed-out' });
+  pending.resolve(response(200, { accountId }));
+  await expect(loading).resolves.toEqual({ kind: 'sign-in-required' });
+  expect(service.getSnapshot().status).toBe('signed-out');
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+});
+
+test('a late 401 after sign-out cannot trigger refresh or replace the signed-out state', async () => {
+  const storage = createFakeStorage();
+  const pending = deferred<Response>();
+  let calls = 0;
+  const fetchImpl = apiFetch(() => {
+    calls += 1;
+    return calls === 1 ? response(200, { accountId }) : pending.promise;
+  });
+  const { service, oidc } = createService({ storage, fetchImpl, now: () => start });
+  await service.signIn();
+  const loading = service.loadAccount();
+  await flush();
+  await service.signOut();
+  pending.resolve(response(401, problem(401, 'AUTHENTICATION_REQUIRED')));
+  await expect(loading).resolves.toEqual({ kind: 'sign-in-required' });
+  expect(oidc.refresh).not.toHaveBeenCalled();
+  expect(service.getSnapshot()).toEqual({ status: 'signed-out' });
+});
+
+test('a late denial from a former session cannot clear or replace a newer session', async () => {
+  const secondAccount = '01a27100-0000-7000-8000-000000000002';
+  const storage = createFakeStorage();
+  const pending = deferred<Response>();
+  let calls = 0;
+  const fetchImpl = apiFetch(() => {
+    calls += 1;
+    if (calls === 1) return response(200, { accountId });
+    if (calls === 2) return pending.promise;
+    return response(200, { accountId: secondAccount });
+  });
+  let sessions = 0;
+  const { service } = createService({
+    storage,
+    fetchImpl,
+    now: () => start,
+    newSessionId: async () => `session-${++sessions}`,
+  });
+  await service.signIn();
+  const oldLoad = service.loadAccount();
+  await flush();
+  await service.signOut();
+  await service.signIn();
+  pending.resolve(response(403, problem(403, 'ACCOUNT_ACCESS_DENIED')));
+  await expect(oldLoad).resolves.toEqual({ kind: 'sign-in-required' });
+  expect(service.getSnapshot()).toEqual({ status: 'signed-in', accountId: secondAccount, sessionId: 'session-2' });
+  expect(storage.refresh.size).toBe(1);
+  expect(storage.getIndex()).not.toBeNull();
+});
+
+test('concurrent reads rejected with staggered 401 responses share one rotation', async () => {
+  const storage = createFakeStorage();
+  const requests: ReturnType<typeof deferred<Response>>[] = [];
+  let accountCalls = 0;
+  const fetchImpl = apiFetch((authorization) => {
+    if (authorization === 'Bearer access-1') {
+      accountCalls += 1;
+      if (accountCalls > 1) {
+        const pending = deferred<Response>();
+        requests.push(pending);
+        return pending.promise;
+      }
+    }
+    return response(200, { accountId });
+  });
+  const { service, oidc } = createService({
+    storage,
+    fetchImpl,
+    now: () => start,
+    oidc: { refresh: jest.fn(async () => tokens({ accessToken: 'access-2', refreshToken: 'refresh-2' })) },
+  });
+  await service.signIn();
+  const first = service.loadAccount();
+  const second = service.loadAccount();
+  await flush();
+  expect(requests).toHaveLength(2);
+
+  requests[0]!.resolve(response(401, problem(401, 'AUTHENTICATION_REQUIRED')));
+  await expect(first).resolves.toEqual({ kind: 'signed-in', accountId });
+  expect(oidc.refresh).toHaveBeenCalledTimes(1);
+
+  requests[1]!.resolve(response(401, problem(401, 'AUTHENTICATION_REQUIRED')));
+  await expect(second).resolves.toEqual({ kind: 'signed-in', accountId });
+  expect(oidc.refresh).toHaveBeenCalledTimes(1);
+  expect(storage.refresh.values().next().value).toBe('refresh-2');
+});
+
+test('confirmed sign-out hides private access immediately and reports failed local cleanup', async () => {
+  const storage = createFakeStorage();
+  const remote = deferred<boolean>();
+  const { service } = createService({
+    storage,
+    fetchImpl: apiFetch(() => response(200, { accountId })),
+    now: () => start,
+    oidc: { revoke: jest.fn(() => remote.promise) },
+  });
+  await service.signIn();
+  storage.storage.signOut = jest.fn(async () => { throw new Error('cannot delete'); });
+  const signingOut = service.signOut();
+  await flush();
+  expect(service.getSnapshot()).toEqual({ status: 'signing-out' });
+  expect(service.getSnapshot().accountId).toBeUndefined();
+  expect(service.getSnapshot().sessionId).toBeUndefined();
+  remote.resolve(true);
+  await expect(signingOut).resolves.toEqual({
+    kind: 'signed-out',
+    remoteRevocationFailed: false,
+    localDataRemaining: 'unknown',
+  });
+  expect(service.getSnapshot()).toEqual({
+    status: 'signed-out',
+    reason: 'signout-cleanup-failed',
+    localDataRemaining: 'unknown',
+  });
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+});
+
+test('confirmed sign-out reports remaining pending data while keeping the user signed out', async () => {
+  const storage = createFakeStorage();
+  const { service } = createService({
+    storage,
+    fetchImpl: apiFetch(() => response(200, { accountId })),
+    now: () => start,
+  });
+  await service.signIn();
+  storage.storage.signOut = jest.fn(async () => 'locked' as const);
+  await expect(service.confirmSignOut(true)).resolves.toEqual({
+    kind: 'signed-out',
+    remoteRevocationFailed: false,
+    localDataRemaining: 'locked',
+  });
+  expect(service.getSnapshot()).toEqual({
+    status: 'signed-out',
+    reason: 'signout-cleanup-failed',
+    localDataRemaining: 'locked',
+  });
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+});
+
+test('sign-out during a rotated-token credential write cannot revive the refresh credential', async () => {
+  const storage = createFakeStorage();
+  let clock = start;
+  let blockNext = false;
+  const saveStarted = deferred<void>();
+  const releaseSave = deferred<void>();
+  const originalSave = storage.storage.saveRefreshToken;
+  storage.storage.saveRefreshToken = async (hash, token) => {
+    await originalSave(hash, token);
+    if (blockNext) {
+      saveStarted.resolve();
+      await releaseSave.promise;
+    }
+  };
+  const { service, oidc } = createService({
+    storage,
+    fetchImpl: apiFetch(() => response(200, { accountId })),
+    now: () => clock,
+  });
+  await service.signIn();
+  blockNext = true;
+  clock += 16 * 60 * 1000;
+  const loading = service.loadAccount();
+  await saveStarted.promise;
+  const signingOut = service.signOut();
+  await flush();
+  releaseSave.resolve();
+  await signingOut;
+  await expect(loading).resolves.toEqual({ kind: 'sign-in-required' });
+  expect(service.getSnapshot().status).toBe('signed-out');
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-2');
 });

@@ -19,11 +19,13 @@ export type AuthStorage = {
   saveRefreshToken(hash: string, token: string): Promise<void>;
   readRefreshToken(hash: string): Promise<string | null>;
   clearRefreshToken(hash: string): Promise<void>;
+  clearRefreshTokenIfMatches(hash: string, token: string): Promise<void>;
   status(hash: string): Promise<StorageStatus>;
   signOut(hash: string, discard: boolean): Promise<StorageStatus | 'signedOut'>;
   readIndex(): Promise<PersistedSession | null>;
   saveIndex(session: PersistedSession): Promise<void>;
   clearIndex(): Promise<void>;
+  clearIndexIfMatches(session: PersistedSession): Promise<void>;
 };
 
 function validIndex(value: unknown): value is PersistedSession {
@@ -36,16 +38,35 @@ function validIndex(value: unknown): value is PersistedSession {
     && typeof candidate.lastRefreshAt === 'number' && Number.isFinite(candidate.lastRefreshAt);
 }
 
+function sameIndex(left: PersistedSession, right: PersistedSession) {
+  return left.version === right.version
+    && left.environment === right.environment
+    && left.scopeHash === right.scopeHash
+    && left.signedInAt === right.signedInAt
+    && left.lastRefreshAt === right.lastRefreshAt;
+}
+
 export function createAuthStorage(config: PublicAuthConfig): AuthStorage {
   const indexKey = `gym.session.${config.environment}`;
+  let indexQueue = Promise.resolve();
+  function serialIndex<T>(work: () => Promise<T>): Promise<T> {
+    const result = indexQueue.then(work).catch(() => {
+      throw new Error('Account storage is unavailable.');
+    });
+    indexQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
   return {
     hashAccount: accountId => liveScopeHash(config.environment, accountId),
     saveRefreshToken: (hash, token) => accountStorageByHash(config.environment, hash).saveRefreshToken(token),
     readRefreshToken: async hash => accountStorageByHash(config.environment, hash).readRefreshToken(),
     clearRefreshToken: async hash => { await accountStorageByHash(config.environment, hash).clearRefreshToken(); },
+    clearRefreshTokenIfMatches: async (hash, token) => {
+      await accountStorageByHash(config.environment, hash).clearRefreshTokenIfMatches(token);
+    },
     status: async hash => accountStorageByHash(config.environment, hash).status(),
     signOut: (hash, discard) => accountStorageByHash(config.environment, hash).signOut(discard),
-    async readIndex() {
+    readIndex: () => serialIndex(async () => {
       try {
         const raw = await SecureStore.getItemAsync(indexKey);
         if (!raw) return null;
@@ -55,12 +76,20 @@ export function createAuthStorage(config: PublicAuthConfig): AuthStorage {
       } catch {
         return null;
       }
-    },
-    saveIndex: async session => {
+    }),
+    saveIndex: session => serialIndex(async () => {
       await protect(indexKey, JSON.stringify(session));
-    },
-    async clearIndex() {
+    }),
+    clearIndex: () => serialIndex(async () => {
       await SecureStore.deleteItemAsync(indexKey);
-    },
+    }),
+    clearIndexIfMatches: session => serialIndex(async () => {
+      const raw = await SecureStore.getItemAsync(indexKey);
+      if (!raw) return;
+      const parsed: unknown = JSON.parse(raw);
+      if (validIndex(parsed) && sameIndex(parsed, session)) {
+        await SecureStore.deleteItemAsync(indexKey);
+      }
+    }),
   };
 }

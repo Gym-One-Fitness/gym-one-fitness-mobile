@@ -40,7 +40,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!config || !service) return;
     if (snapshot.status === 'signed-in' && snapshot.sessionId && snapshot.accountId) {
-      queryClient.setQueryData(accountQueryKey(config.environment, snapshot.sessionId), {
+      const activeKey = accountQueryKey(config.environment, snapshot.sessionId);
+      const stale = (query: { queryKey: readonly unknown[] }) =>
+        query.queryKey[1] !== activeKey[1] || query.queryKey[2] !== activeKey[2];
+      void queryClient.cancelQueries({ queryKey: ['account'], predicate: stale });
+      queryClient.removeQueries({ queryKey: ['account'], predicate: stale });
+      queryClient.setQueryData(activeKey, {
         kind: 'signed-in',
         accountId: snapshot.accountId,
       });

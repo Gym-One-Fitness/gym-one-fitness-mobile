@@ -1,10 +1,13 @@
 import type { DiscoveryDocument } from 'expo-auth-session';
+import * as WebBrowser from 'expo-web-browser';
 
 import {
   createOidcClient,
+  expoOidcTransport,
   OidcError,
   OidcRejectedError,
   parseAuthorizationCallback,
+  parseLogoutCallback,
   validateDiscovery,
   validateIdTokenClaims,
   validateTokenResponse,
@@ -57,7 +60,7 @@ function rawTokens(overrides: Partial<RawTokens> = {}, config = devConfig, nonce
 function discovery(config = devConfig): DiscoveryDocument {
   const origin = new URL(config.issuer).origin;
   return {
-    issuer: config.issuer,
+    discoveryDocument: { issuer: config.issuer },
     authorizationEndpoint: `${origin}/connect/authorize`,
     tokenEndpoint: `${origin}/connect/token`,
     revocationEndpoint: `${origin}/connect/revocation`,
@@ -76,7 +79,10 @@ function transport(overrides: Partial<OidcTransport> = {}): OidcTransport {
     exchange: async () => rawTokens(),
     refresh: async () => rawTokens({ accessToken: 'access-2', refreshToken: 'refresh-2' }),
     revoke: async () => true,
-    endSession: async () => true,
+    endSession: async ({ config, state }) => ({
+      kind: 'success' as const,
+      url: `${config.postLogoutRedirectUri}?state=${state}`,
+    }),
     ...overrides,
   };
 }
@@ -138,11 +144,15 @@ test('ID token claims validate issuer, audience, nonce, expiry, subject and toke
 });
 
 test('discovery must match the configured issuer exactly and use secure endpoints', () => {
-  expect(validateDiscovery(discovery(testConfig), testConfig).issuer).toBe(testConfig.issuer);
-  expect(() => validateDiscovery({ ...discovery(testConfig), issuer: 'https://other.example' } as DiscoveryDocument, testConfig))
+  const valid = discovery(testConfig) as DiscoveryDocument & { discoveryDocument: { issuer: string } };
+  expect(validateDiscovery(valid, testConfig).discoveryDocument?.issuer).toBe(testConfig.issuer);
+  expect(() => validateDiscovery({
+    ...valid,
+    discoveryDocument: { issuer: 'https://other.example' },
+  } as DiscoveryDocument, testConfig))
     .toThrow(expect.objectContaining({ reason: 'issuer_mismatch' }));
   expect(() => validateDiscovery({
-    ...discovery(testConfig),
+    ...valid,
     tokenEndpoint: 'https://other.example/token',
   } as DiscoveryDocument, testConfig)).toThrow(expect.objectContaining({ reason: 'issuer_mismatch' }));
   expect(() => validateDiscovery({
@@ -192,7 +202,12 @@ test('sign-in uses state, nonce and PKCE then validates the returned tokens', as
   await expect(mismatched.signIn()).rejects.toMatchObject({ reason: 'state_mismatch' });
 
   const wrongIssuer = createOidcClient(devConfig, {
-    transport: transport({ discovery: async () => ({ ...discovery(), issuer: 'http://other.example' } as DiscoveryDocument) }),
+    transport: transport({
+      discovery: async () => ({
+        ...discovery(),
+        discoveryDocument: { issuer: 'http://other.example' },
+      } as DiscoveryDocument),
+    }),
   });
   await expect(wrongIssuer.signIn()).rejects.toMatchObject({ reason: 'issuer_mismatch' });
 
@@ -222,4 +237,186 @@ test('refresh validates rotation and rejects replayed or invalid responses', asy
   await expect(network.refresh('refresh-1')).rejects.toMatchObject({ reason: 'unavailable' });
   await expect(network.revoke('refresh-1')).resolves.toBe(false);
   await expect(network.endSession('id')).resolves.toBe(false);
+});
+
+function fetchResponse(status: number, body: unknown) {
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: (name: string) => name.toLowerCase() === 'content-type' ? 'application/json' : null },
+    text: async () => text,
+    json: async () => JSON.parse(text),
+  } as unknown as Response;
+}
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+test('installed Expo discovery shape is accepted after exact nested issuer validation', async () => {
+  const metadata = {
+    issuer: devConfig.issuer,
+    authorization_endpoint: `${devConfig.issuer}/connect/authorize`,
+    token_endpoint: `${devConfig.issuer}/connect/token`,
+    revocation_endpoint: `${devConfig.issuer}/connect/revocation`,
+    end_session_endpoint: `${devConfig.issuer}/connect/endsession`,
+  };
+  const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(fetchResponse(200, metadata));
+  const loaded = await expoOidcTransport.discovery(devConfig);
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect((loaded as DiscoveryDocument & { discoveryDocument?: unknown }).discoveryDocument).toEqual(metadata);
+  expect(loaded.discoveryDocument?.issuer).toBe(devConfig.issuer);
+  expect(validateDiscovery(loaded, devConfig)).toBe(loaded);
+});
+
+test('credential-bearing installed requests reject redirects and classify HTTP errors from the provider', async () => {
+  const loaded = discovery(devConfig);
+  const fetchSpy = jest.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(fetchResponse(400, { error: 'invalid_grant' }))
+    .mockResolvedValueOnce(fetchResponse(503, { error: 'temporarily_unavailable' }))
+    .mockResolvedValueOnce(fetchResponse(200, {}));
+
+  await expect(expoOidcTransport.refresh({
+    config: devConfig,
+    discovery: loaded,
+    refreshToken: 'refresh-1',
+  })).rejects.toBeInstanceOf(OidcRejectedError);
+
+  const tokenInit = fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined;
+  expect(fetchSpy.mock.calls[0]?.[0]).toBe(loaded.tokenEndpoint);
+  expect(tokenInit).toMatchObject({ method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store' });
+  expect(String(tokenInit?.body)).toContain('grant_type=refresh_token');
+  expect(String(tokenInit?.body)).toContain('refresh_token=refresh-1');
+
+  await expect(expoOidcTransport.revoke({
+    config: devConfig,
+    discovery: loaded,
+    refreshToken: 'refresh-1',
+  })).resolves.toBe(false);
+  const revokeInit = fetchSpy.mock.calls[1]?.[1] as RequestInit | undefined;
+  expect(fetchSpy.mock.calls[1]?.[0]).toBe(loaded.revocationEndpoint);
+  expect(revokeInit).toMatchObject({ method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store' });
+
+  await expect(expoOidcTransport.revoke({
+    config: devConfig,
+    discovery: loaded,
+    refreshToken: 'refresh-1',
+  })).resolves.toBe(true);
+});
+
+test('installed token adapter errors exposing code invalid_grant are rejected', async () => {
+  const client = createOidcClient(devConfig, {
+    transport: transport({
+      refresh: async () => {
+        throw Object.assign(new Error('Invalid refresh token.'), { code: 'invalid_grant' });
+      },
+    }),
+  });
+  await expect(client.refresh('old-refresh')).rejects.toBeInstanceOf(OidcRejectedError);
+});
+
+test('logout correlation accepts only the exact callback and matching state, issuer and no tokens', async () => {
+  expect(parseLogoutCallback(
+    `${devConfig.postLogoutRedirectUri}?state=logout-state`,
+    { redirectUri: devConfig.postLogoutRedirectUri, state: 'logout-state', issuer: devConfig.issuer },
+  )).toBe(true);
+  expect(parseLogoutCallback(
+    `${devConfig.postLogoutRedirectUri}?state=logout-state&iss=${encodeURIComponent(devConfig.issuer)}`,
+    { redirectUri: devConfig.postLogoutRedirectUri, state: 'logout-state', issuer: devConfig.issuer },
+  )).toBe(true);
+  for (const url of [
+    `${devConfig.postLogoutRedirectUri}?state=wrong`,
+    `${devConfig.redirectUri}?state=logout-state`,
+    `${devConfig.postLogoutRedirectUri}?state=logout-state&access_token=secret`,
+    `${devConfig.postLogoutRedirectUri}?state=logout-state&error=access_denied`,
+    `${devConfig.postLogoutRedirectUri}?state=logout-state&state=logout-state`,
+    `${devConfig.postLogoutRedirectUri}?state=logout-state#fragment`,
+    `${testConfig.postLogoutRedirectUri}?state=logout-state`,
+  ]) {
+    expect(parseLogoutCallback(url, {
+      redirectUri: devConfig.postLogoutRedirectUri,
+      state: 'logout-state',
+      issuer: devConfig.issuer,
+    })).toBe(false);
+  }
+
+  let capturedState = '';
+  let callbackUrl: (state: string) => string = state => `${devConfig.postLogoutRedirectUri}?state=${state}`;
+  const client = createOidcClient(devConfig, {
+    randomToken: async () => 'logout-state',
+    transport: transport({
+      endSession: async ({ state }) => {
+        capturedState = state;
+        return { kind: 'success', url: callbackUrl(state) };
+      },
+    }),
+  });
+  await expect(client.endSession('id-1')).resolves.toBe(true);
+  expect(capturedState).toBe('logout-state');
+  callbackUrl = () => `${devConfig.postLogoutRedirectUri}?state=wrong`;
+  await expect(client.endSession('id-1')).resolves.toBe(false);
+  callbackUrl = () => `${devConfig.postLogoutRedirectUri}?state=logout-state&id_token=secret`;
+  await expect(client.endSession('id-1')).resolves.toBe(false);
+
+  const cancelled = createOidcClient(devConfig, {
+    randomToken: async () => 'logout-state',
+    transport: transport({
+      endSession: async () => ({ kind: 'cancelled' }),
+    }),
+  });
+  await expect(cancelled.endSession('id-1')).resolves.toBe(false);
+});
+
+test('installed end-session opens the browser with generated state and verifies its callback', async () => {
+  const loaded = discovery(devConfig);
+  const openSpy = jest.spyOn(WebBrowser, 'openAuthSessionAsync').mockResolvedValue({
+    type: 'success',
+    url: `${devConfig.postLogoutRedirectUri}?state=client-state`,
+  });
+  const result = await expoOidcTransport.endSession({
+    config: devConfig,
+    discovery: loaded,
+    idToken: 'id-1',
+    state: 'client-state',
+  });
+  expect(result).toEqual({
+    kind: 'success',
+    url: `${devConfig.postLogoutRedirectUri}?state=client-state`,
+  });
+  const opened = new URL(String(openSpy.mock.calls[0]?.[0]));
+  expect(opened.origin + opened.pathname).toBe(loaded.endSessionEndpoint);
+  expect(opened.searchParams.get('state')).toBe('client-state');
+  expect(opened.searchParams.get('post_logout_redirect_uri')).toBe(devConfig.postLogoutRedirectUri);
+  expect(opened.searchParams.get('client_id')).toBe(devConfig.clientId);
+  expect(opened.searchParams.get('id_token_hint')).toBe('id-1');
+
+  const client = createOidcClient(devConfig, {
+    randomToken: async () => 'client-state',
+    transport: {
+      ...expoOidcTransport,
+      discovery: async () => loaded,
+    },
+  });
+  await expect(client.endSession('id-1')).resolves.toBe(true);
+});
+
+test('credential requests reject redirected response URLs and cross-origin token endpoints', async () => {
+  const loaded = discovery(devConfig);
+  const redirected = { ...fetchResponse(200, {}), url: 'https://other.example/token' } as Response;
+  const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(redirected);
+  await expect(expoOidcTransport.refresh({
+    config: devConfig,
+    discovery: loaded,
+    refreshToken: 'refresh-1',
+  })).rejects.toMatchObject({ reason: 'unavailable' });
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+  fetchSpy.mockClear();
+  await expect(expoOidcTransport.refresh({
+    config: devConfig,
+    discovery: { ...loaded, tokenEndpoint: 'https://other.example/token' },
+    refreshToken: 'refresh-1',
+  })).rejects.toMatchObject({ reason: 'issuer_mismatch' });
+  expect(fetchSpy).not.toHaveBeenCalled();
 });

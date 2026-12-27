@@ -21,10 +21,33 @@ function PreviewSignedOut() {
   );
 }
 
+function signedOutMessage(snapshot: {
+  reason?: string;
+  localDataRemaining?: 'pending' | 'locked' | 'unknown';
+}) {
+  const remote = snapshot.reason === 'signout-revoke-failed';
+  const local = snapshot.localDataRemaining;
+  if (!remote && !local) return 'Sign in with your gym account to see your account ID.';
+  const parts = ['You’re signed out on this device.'];
+  if (remote) parts.push('The server could not confirm sign-out.');
+  if (local === 'pending') {
+    parts.push('Some saved local data could not be removed and remains on this device.');
+  } else if (local === 'locked') {
+    parts.push('Saved local data is locked and could not be removed; it remains on this device.');
+  } else if (local) {
+    parts.push('Local account data could not be fully removed and may remain on this device.');
+  }
+  return parts.join(' ');
+}
+
 function LiveStatus({ route }: { route: 'signed-out' | 'account' }) {
   const auth = useAuth();
   const { snapshot } = auth;
-  const busy = snapshot.status === 'restoring' || snapshot.status === 'signing-in' || snapshot.status === 'loading-account';
+  const busy = snapshot.status === 'restoring'
+    || snapshot.status === 'signing-in'
+    || snapshot.status === 'loading-account'
+    || snapshot.status === 'signing-out';
+  const signingOut = snapshot.status === 'signing-out';
   const redirectToAccount = snapshot.status === 'signed-in' && route === 'signed-out';
 
   if (redirectToAccount) {
@@ -36,9 +59,9 @@ function LiveStatus({ route }: { route: 'signed-out' | 'account' }) {
   if (busy) {
     return (
       <ShellScreen
-        title="Loading your account"
+        title={signingOut ? 'Signing you out' : 'Loading your account'}
         busy
-        onBack={() => { void auth.cancelSignIn(); }}
+        onBack={signingOut ? undefined : () => { void auth.cancelSignIn(); }}
       />
     );
   }
@@ -75,18 +98,19 @@ function LiveStatus({ route }: { route: 'signed-out' | 'account' }) {
       />
     );
   }
+  const signOutWarning = snapshot.reason === 'signout-revoke-failed'
+    || snapshot.localDataRemaining !== undefined
+    || snapshot.reason === 'signout-cleanup-failed';
   const message = snapshot.reason === 'cancelled'
     ? 'Sign-in was cancelled. You can try again.'
     : snapshot.reason === 'sign-in-failed'
       ? 'We couldn’t complete sign-in. Try again.'
-      : snapshot.reason === 'signout-revoke-failed'
-        ? 'You’re signed out on this device. The server could not confirm sign-out.'
-        : 'Sign in with your gym account to see your account ID.';
+      : signedOutMessage(snapshot);
   return (
     <ShellScreen
       title="You’re signed out"
       description={message}
-      error={snapshot.reason === 'signout-revoke-failed' ? message : undefined}
+      error={signOutWarning ? message : undefined}
       action="Sign in"
       onOptions={() => router.navigate('/preview')}
       onPress={() => { void auth.signIn(); }}
@@ -133,11 +157,14 @@ function SignedInAccount() {
           onPress={() => {
             if (busy) return;
             setBusy(true);
-            void auth.confirmSignOut(true).finally(() => {
-              setBusy(false);
-              setConfirmation(null);
+            void auth.confirmSignOut(true).then(outcome => {
+              if (outcome.kind === 'confirmation-needed') {
+                setBusy(false);
+                setConfirmation(outcome.reason);
+                return;
+              }
               router.replace('/');
-            });
+            }, () => setBusy(false));
           }}
         />
       </ShellScreen>
@@ -194,22 +221,22 @@ function SignedInAccount() {
           if (busy) return;
           setBusy(true);
           void auth.signOut().then(outcome => {
-            setBusy(false);
             if (outcome.kind === 'confirmation-needed') {
+              setBusy(false);
               setConfirmation(outcome.reason);
               return;
             }
             router.replace('/');
-          }).catch(() => setBusy(false));
+          }, () => setBusy(false));
         }}
       />
     </ShellScreen>
   );
 }
 
-export function AuthEntry({ route }: { route: 'signed-out' | 'account' }) {
+export function AuthEntry({ route, preview = false }: { route: 'signed-out' | 'account'; preview?: boolean }) {
   const auth = useAuth();
-  if (!auth.config) {
+  if (preview || !auth.config) {
     return route === 'signed-out'
       ? <PreviewSignedOut />
       : <AccountScreen onExit={() => router.dismissTo('/')} />;

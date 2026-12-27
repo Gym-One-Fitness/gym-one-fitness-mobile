@@ -1,5 +1,4 @@
 import * as AuthSession from 'expo-auth-session';
-import { TokenTypeHint } from 'expo-auth-session';
 import type { DiscoveryDocument } from 'expo-auth-session';
 import * as Crypto from 'expo-crypto';
 import * as WebBrowser from 'expo-web-browser';
@@ -7,6 +6,7 @@ import * as WebBrowser from 'expo-web-browser';
 import type { PublicAuthConfig } from '@/config/publicConfig';
 
 export const OIDC_SCOPES = ['openid', 'gym.api', 'offline_access'] as const;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 export type OidcFailureReason =
   | 'cancelled'
@@ -62,35 +62,135 @@ export type AuthorizationResponse =
   | { kind: 'cancelled' }
   | { kind: 'success'; url: string; codeVerifier: string };
 
+export type EndSessionResponse =
+  | { kind: 'success'; url: string }
+  | { kind: 'cancelled' }
+  | { kind: 'unavailable' };
+
 export type OidcTransport = {
   discovery(config: PublicAuthConfig): Promise<DiscoveryDocument>;
   authorize(input: { config: PublicAuthConfig; discovery: DiscoveryDocument; state: string; nonce: string }): Promise<AuthorizationResponse>;
   exchange(input: { config: PublicAuthConfig; discovery: DiscoveryDocument; code: string; codeVerifier: string }): Promise<RawTokens>;
   refresh(input: { config: PublicAuthConfig; discovery: DiscoveryDocument; refreshToken: string }): Promise<RawTokens>;
   revoke(input: { config: PublicAuthConfig; discovery: DiscoveryDocument; refreshToken: string }): Promise<boolean>;
-  endSession(input: { config: PublicAuthConfig; discovery: DiscoveryDocument; idToken?: string }): Promise<boolean>;
+  endSession(input: {
+    config: PublicAuthConfig;
+    discovery: DiscoveryDocument;
+    idToken?: string;
+    state: string;
+  }): Promise<EndSessionResponse>;
 };
 
-function rawTokens(response: {
-  accessToken: string;
-  refreshToken?: string;
-  idToken?: string;
-  tokenType?: string;
-  expiresIn?: number;
-  issuedAt: number;
-}): RawTokens {
+function validEndpoint(value: string, issuer: string, environment: PublicAuthConfig['environment']) {
+  try {
+    const endpoint = new URL(value);
+    const issuerUrl = new URL(issuer);
+    if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return false;
+    if (endpoint.origin !== issuerUrl.origin) return false;
+    if (endpoint.protocol === 'https:') return true;
+    return environment === 'development'
+      && endpoint.protocol === 'http:'
+      && ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
+  } catch {
+    return false;
+  }
+}
+
+type ProviderMetadata = {
+  issuer?: unknown;
+};
+
+type ExpoDiscovery = DiscoveryDocument & {
+  discoveryDocument?: ProviderMetadata;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function rawTokenResponse(data: unknown): RawTokens {
+  if (!isRecord(data)) throw new OidcError('invalid_token');
   return {
-    accessToken: response.accessToken,
-    refreshToken: response.refreshToken,
-    idToken: response.idToken,
-    tokenType: response.tokenType,
-    expiresIn: response.expiresIn,
-    issuedAt: response.issuedAt,
+    accessToken: typeof data.access_token === 'string' ? data.access_token : '',
+    refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : undefined,
+    idToken: typeof data.id_token === 'string' ? data.id_token : undefined,
+    tokenType: typeof data.token_type === 'string' ? data.token_type : undefined,
+    expiresIn: typeof data.expires_in === 'number' ? data.expires_in : undefined,
   };
+}
+
+// Refresh and revocation credentials go only to same-origin endpoints from validated
+// discovery. Redirects are rejected so the TLS/loopback token channel remains the trust
+// anchor for decoded ID-token claims; no credential is sent to a redirected origin.
+async function formRequest(
+  endpoint: string,
+  body: Record<string, string>,
+  config: PublicAuthConfig,
+) {
+  if (!validEndpoint(endpoint, config.issuer, config.environment)) {
+    throw new OidcError('issuer_mismatch');
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams(body).toString(),
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (response.url && !validEndpoint(response.url, config.issuer, config.environment)) {
+      throw new OidcUnavailableError();
+    }
+    const text = await response.text().catch(() => '');
+    let data: unknown;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = undefined;
+      }
+    }
+    return { status: response.status, data };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function tokenRequest(
+  endpoint: string,
+  body: Record<string, string>,
+  config: PublicAuthConfig,
+) {
+  let response: { status: number; data: unknown };
+  try {
+    response = await formRequest(endpoint, body, config);
+  } catch (error) {
+    if (error instanceof OidcError) throw error;
+    throw new OidcUnavailableError();
+  }
+  if (isRecord(response.data) && typeof response.data.error === 'string') {
+    throw mapRequestError({ error: response.data.error });
+  }
+  if (response.status >= 200 && response.status < 300) {
+    return rawTokenResponse(response.data);
+  }
+  if (response.status === 400 || response.status === 401) {
+    throw new OidcError('invalid_token');
+  }
+  throw new OidcUnavailableError();
 }
 
 export const expoOidcTransport: OidcTransport = {
   discovery(config) {
+    // Expo stores the provider issuer under discoveryDocument; endpoints remain on the
+    // returned DiscoveryDocument. validateDiscovery checks the nested issuer exactly.
     return AuthSession.fetchDiscoveryAsync(config.issuer);
   },
   async authorize({ config, discovery, state, nonce }) {
@@ -116,39 +216,49 @@ export const expoOidcTransport: OidcTransport = {
     return { kind: 'success', url: result.url, codeVerifier: request.codeVerifier };
   },
   async exchange({ config, discovery, code, codeVerifier }) {
-    const tokens = await AuthSession.exchangeCodeAsync({
-      clientId: config.clientId,
+    if (!discovery.tokenEndpoint) throw new OidcUnavailableError();
+    return tokenRequest(discovery.tokenEndpoint, {
+      grant_type: 'authorization_code',
+      client_id: config.clientId,
       code,
-      redirectUri: config.redirectUri,
-      scopes: [...OIDC_SCOPES],
-      extraParams: { code_verifier: codeVerifier },
-    }, discovery);
-    return rawTokens(tokens);
+      redirect_uri: config.redirectUri,
+      code_verifier: codeVerifier,
+      scope: OIDC_SCOPES.join(' '),
+    }, config);
   },
   async refresh({ config, discovery, refreshToken }) {
-    const tokens = await AuthSession.refreshAsync({
-      clientId: config.clientId,
-      refreshToken,
-      scopes: [...OIDC_SCOPES],
-    }, discovery);
-    return rawTokens(tokens);
+    if (!discovery.tokenEndpoint) throw new OidcUnavailableError();
+    return tokenRequest(discovery.tokenEndpoint, {
+      grant_type: 'refresh_token',
+      client_id: config.clientId,
+      refresh_token: refreshToken,
+      scope: OIDC_SCOPES.join(' '),
+    }, config);
   },
   async revoke({ config, discovery, refreshToken }) {
     if (!discovery.revocationEndpoint) return false;
-    return AuthSession.revokeAsync({
-      clientId: config.clientId,
-      token: refreshToken,
-      tokenTypeHint: TokenTypeHint.RefreshToken,
-    }, discovery);
+    try {
+      const response = await formRequest(discovery.revocationEndpoint, {
+        client_id: config.clientId,
+        token: refreshToken,
+        token_type_hint: 'refresh_token',
+      }, config);
+      return response.status === 200;
+    } catch {
+      return false;
+    }
   },
-  async endSession({ config, discovery, idToken }) {
-    if (!discovery.endSessionEndpoint) return false;
+  async endSession({ config, discovery, idToken, state }) {
+    if (!discovery.endSessionEndpoint) return { kind: 'unavailable' };
     const url = new URL(discovery.endSessionEndpoint);
     url.searchParams.set('client_id', config.clientId);
     url.searchParams.set('post_logout_redirect_uri', config.postLogoutRedirectUri);
+    url.searchParams.set('state', state);
     if (idToken) url.searchParams.set('id_token_hint', idToken);
     const result = await WebBrowser.openAuthSessionAsync(url.toString(), config.postLogoutRedirectUri);
-    return result.type === 'success';
+    if (result.type === 'success' && result.url) return { kind: 'success', url: result.url };
+    if (result.type === 'cancel' || result.type === 'dismiss') return { kind: 'cancelled' };
+    return { kind: 'unavailable' };
   },
 };
 
@@ -156,10 +266,14 @@ type ParsedCallback =
   | { ok: true; code: string }
   | { ok: false; reason: 'invalid_callback' | 'state_mismatch' | 'access_denied' | 'tokens_in_callback' | 'duplicate_parameter' | 'missing_code' | 'error' };
 
-export function parseAuthorizationCallback(url: string, expected: { redirectUri: string; state: string }): ParsedCallback {
+type ParsedQuery =
+  | { ok: true; params: Map<string, string> }
+  | { ok: false; reason: 'invalid_callback' | 'duplicate_parameter' };
+
+function parseCallbackQuery(url: string, redirectUri: string): ParsedQuery {
   if (url.includes('#')) return { ok: false, reason: 'invalid_callback' };
   const queryAt = url.indexOf('?');
-  if (queryAt < 0 || url.slice(0, queryAt) !== expected.redirectUri) return { ok: false, reason: 'invalid_callback' };
+  if (queryAt < 0 || url.slice(0, queryAt) !== redirectUri) return { ok: false, reason: 'invalid_callback' };
   const params = new Map<string, string>();
   for (const part of url.slice(queryAt + 1).split('&')) {
     if (!part) continue;
@@ -177,6 +291,13 @@ export function parseAuthorizationCallback(url: string, expected: { redirectUri:
     if (params.has(decodedKey)) return { ok: false, reason: 'duplicate_parameter' };
     params.set(decodedKey, decodedValue);
   }
+  return { ok: true, params };
+}
+
+export function parseAuthorizationCallback(url: string, expected: { redirectUri: string; state: string }): ParsedCallback {
+  const parsed = parseCallbackQuery(url, expected.redirectUri);
+  if (!parsed.ok) return { ok: false, reason: parsed.reason };
+  const { params } = parsed;
   if (['access_token', 'id_token', 'refresh_token', 'token_type', 'expires_in'].some(name => params.has(name))) {
     return { ok: false, reason: 'tokens_in_callback' };
   }
@@ -186,6 +307,19 @@ export function parseAuthorizationCallback(url: string, expected: { redirectUri:
   const code = params.get('code');
   if (!code) return { ok: false, reason: 'missing_code' };
   return { ok: true, code };
+}
+
+export function parseLogoutCallback(url: string, expected: { redirectUri: string; state: string; issuer: string }) {
+  const parsed = parseCallbackQuery(url, expected.redirectUri);
+  if (!parsed.ok) return false;
+  const { params } = parsed;
+  for (const name of params.keys()) {
+    if (name !== 'state' && name !== 'iss') return false;
+  }
+  if (params.get('state') !== expected.state) return false;
+  const iss = params.get('iss');
+  if (iss !== undefined && iss !== expected.issuer) return false;
+  return true;
 }
 
 function decodeBase64Url(segment: string) {
@@ -208,10 +342,6 @@ function decodeBase64Url(segment: string) {
   if (bits === 6) throw new Error('Invalid base64url.');
   const escaped = bytes.map(byte => `%${byte.toString(16).padStart(2, '0')}`).join('');
   return decodeURIComponent(escaped);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function validateIdTokenClaims(
@@ -267,23 +397,10 @@ export function validateTokenResponse(
   };
 }
 
-function validEndpoint(value: string, issuer: string, environment: PublicAuthConfig['environment']) {
-  try {
-    const endpoint = new URL(value);
-    const issuerUrl = new URL(issuer);
-    if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return false;
-    if (endpoint.origin !== issuerUrl.origin) return false;
-    if (endpoint.protocol === 'https:') return true;
-    return environment === 'development'
-      && endpoint.protocol === 'http:'
-      && ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
-  } catch {
-    return false;
-  }
-}
-
 export function validateDiscovery(discovery: DiscoveryDocument, config: PublicAuthConfig) {
-  if ((discovery as DiscoveryDocument & { issuer?: string }).issuer !== config.issuer) throw new OidcError('issuer_mismatch');
+  const metadata = (discovery as ExpoDiscovery).discoveryDocument;
+  const issuer = isRecord(metadata) ? metadata.issuer : undefined;
+  if (issuer !== config.issuer) throw new OidcError('issuer_mismatch');
   if (!discovery.authorizationEndpoint || !discovery.tokenEndpoint) throw new OidcError('unavailable');
   const endpoints = [discovery.authorizationEndpoint, discovery.tokenEndpoint];
   for (const optional of [discovery.revocationEndpoint, discovery.endSessionEndpoint]) {
@@ -299,6 +416,7 @@ function errorCodeOf(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
   const candidate = error as { error?: unknown; code?: unknown; message?: unknown; cause?: unknown };
   if (typeof candidate.error === 'string') return candidate.error;
+  if (typeof candidate.code === 'string') return candidate.code;
   if (typeof candidate.message === 'string') {
     const match = /(invalid_grant|invalid_token|invalid_client|unauthorized_client|invalid_request|access_denied)/.exec(candidate.message);
     if (match) return match[1];
@@ -365,7 +483,7 @@ export function createOidcClient(
           codeVerifier: authorized.codeVerifier,
         });
       } catch (error) {
-        throw mapRequestError(error);
+        throw error instanceof OidcError ? error : mapRequestError(error);
       }
       return { kind: 'success', tokens: validateTokenResponse(raw, config, now(), { nonce }) };
     },
@@ -376,7 +494,7 @@ export function createOidcClient(
       try {
         raw = await transport.refresh({ config, discovery: currentDiscovery, refreshToken });
       } catch (error) {
-        throw mapRequestError(error);
+        throw error instanceof OidcError ? error : mapRequestError(error);
       }
       return validateTokenResponse(raw, config, now(), { expectedSubject });
     },
@@ -393,7 +511,20 @@ export function createOidcClient(
     async endSession(idToken?: string) {
       try {
         const currentDiscovery = await getDiscovery();
-        return await transport.endSession({ config, discovery: currentDiscovery, idToken });
+        if (!currentDiscovery.endSessionEndpoint) return false;
+        const state = await randomToken();
+        const result = await transport.endSession({
+          config,
+          discovery: currentDiscovery,
+          idToken,
+          state,
+        });
+        if (result.kind !== 'success') return false;
+        return parseLogoutCallback(result.url, {
+          redirectUri: config.postLogoutRedirectUri,
+          state,
+          issuer: config.issuer,
+        });
       } catch {
         return false;
       }

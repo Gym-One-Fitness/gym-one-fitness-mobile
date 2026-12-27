@@ -5,6 +5,7 @@ import { Text } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthProvider';
 import type { AuthSnapshot, AuthService, SignOutResult } from '@/auth/authService';
+import { accountStorage } from '@/database/accountStorage';
 
 const mockServices: MockService[] = [];
 let mockPublicConfig: ReturnType<typeof configFixture> | null = null;
@@ -60,6 +61,16 @@ jest.mock('@/database/accountStorage', () => ({
   accountStorage: jest.fn(),
 }));
 
+const previewStorage = {
+  status: jest.fn(async () => 'empty' as const),
+  saveExample: jest.fn(async () => 'pending' as const),
+  signOut: jest.fn(async () => 'signedOut' as const),
+  readRefreshToken: jest.fn(async () => null),
+  saveRefreshToken: jest.fn(async () => undefined),
+  clearRefreshToken: jest.fn(async () => undefined),
+  clearRefreshTokenIfMatches: jest.fn(async () => undefined),
+};
+
 jest.mock('@/auth/authService', () => ({
   createAuthService: jest.fn(() => {
     const service = new MockService();
@@ -79,6 +90,10 @@ beforeEach(() => {
   mockServices.length = 0;
   mockInitialSnapshot = null;
   mockPublicConfig = configFixture();
+  previewStorage.status.mockResolvedValue('empty');
+  previewStorage.saveExample.mockResolvedValue('pending');
+  previewStorage.signOut.mockResolvedValue('signedOut');
+  jest.mocked(accountStorage).mockReturnValue(previewStorage as never);
 });
 
 afterEach(() => {
@@ -177,4 +192,68 @@ test('preview mode keeps the fictional local account flow available without live
   await renderRouter('./src/app');
   expect(screen.getByRole('header', { name: 'You’re signed out' })).toBeVisible();
   expect(screen.getByRole('button', { name: 'Preview options' })).toBeVisible();
+});
+
+test('live builds keep the fictional preview journey and offline example available without live auth', async () => {
+  mockPublicConfig = configFixture();
+  await renderRouter('./src/app');
+  await settle();
+  expect(screen.getByRole('button', { name: 'Preview options' })).toBeVisible();
+  await fireEvent.press(screen.getByRole('button', { name: 'Preview options' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Connection error' }));
+  await act(() => { jest.advanceTimersByTime(2000); });
+  expect(screen.getByRole('header', { name: /Check your connection and try again/ })).toBeVisible();
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+  await act(() => { jest.advanceTimersByTime(2000); });
+  expect(screen.getByRole('header', { name: 'Account loaded' })).toBeVisible();
+  expect(screen.getByText('This fictional account is for testing only.')).toBeVisible();
+  expect(screen.queryByText(/This account is signed in for this environment/)).toBeNull();
+  expect(service().signIn).not.toHaveBeenCalled();
+  expect(service().loadAccount).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getByRole('button', { name: 'Save example entry' }));
+  await settle();
+  expect(screen.getByText(/waiting to sync/)).toBeVisible();
+  expect(service().loadAccount).not.toHaveBeenCalled();
+});
+
+test('signing out hides the signed-in account immediately and reports local cleanup that remains', async () => {
+  const accountId = '01a27100-0000-7000-8000-000000000001';
+  mockInitialSnapshot = { status: 'signed-in', accountId, sessionId: 'session-1' };
+  await renderRouter('./src/app', { initialUrl: '/account' });
+  await settle();
+  await act(async () => { service().setSnapshot({ status: 'signing-out' }); });
+  expect(screen.getByRole('header', { name: 'Signing you out' })).toBeVisible();
+  expect(screen.queryByText(accountId, { includeHiddenElements: true })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+  await act(async () => {
+    service().setSnapshot({
+      status: 'signed-out',
+      reason: 'signout-revoke-failed',
+      localDataRemaining: 'pending',
+    });
+  });
+  expect(screen.getByRole('header', { name: /^You’re signed out/ })).toBeVisible();
+  expect(screen.getByText(/server could not confirm sign-out/)).toBeVisible();
+  expect(screen.getByText(/Some saved local data could not be removed/)).toBeVisible();
+  expect(screen.queryByText(accountId, { includeHiddenElements: true })).toBeNull();
+});
+
+test('sign-out navigation keeps cleanup warnings visible instead of presenting a plain success', async () => {
+  const accountId = '01a27100-0000-7000-8000-000000000001';
+  mockInitialSnapshot = { status: 'signed-in', accountId, sessionId: 'session-1' };
+  await renderRouter('./src/app', { initialUrl: '/account' });
+  await settle();
+  service().signOut.mockImplementationOnce(async () => {
+    service().setSnapshot({
+      status: 'signed-out',
+      reason: 'signout-cleanup-failed',
+      localDataRemaining: 'locked',
+    });
+    return { kind: 'signed-out', remoteRevocationFailed: false, localDataRemaining: 'locked' };
+  });
+  await fireEvent.press(screen.getByRole('button', { name: 'Sign out' }));
+  await settle();
+  expect(screen.getByRole('header', { name: /^You’re signed out/ })).toBeVisible();
+  expect(screen.getByText(/Saved local data is locked and could not be removed/)).toBeVisible();
+  expect(screen.queryByText(accountId, { includeHiddenElements: true })).toBeNull();
 });

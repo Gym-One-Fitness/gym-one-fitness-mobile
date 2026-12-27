@@ -128,7 +128,7 @@ adb -e reverse tcp:5100 tcp:5100
 adb -e reverse tcp:5101 tcp:5101
 ```
 
-Start the API, identity and PostgreSQL services using the [API local Compose guide](https://github.com/Gym-One-Fitness/gym-one-fitness-api#start-with-docker-compose). Request `openid`, `gym.api` and `offline_access`; the provider returns an access token capped to 15 minutes by the client, a rotating refresh credential stored only in SecureStore under the account/environment hash, and ID-token claims validated for exact issuer, audience, subject, nonce, issuance and expiry.
+Start the API, identity and PostgreSQL services using the [API local Compose guide](https://github.com/Gym-One-Fitness/gym-one-fitness-api#start-with-docker-compose). Request `openid`, `gym.api` and `offline_access`; the provider returns an access token capped to 15 minutes by the client, a rotating refresh credential stored only in SecureStore under the account/environment hash, and ID-token claims validated for exact issuer, audience, subject, nonce, issuance and expiry. Expo exposes the provider issuer in `discoveryDocument.issuer`; the client requires that exact nested issuer and same-origin metadata endpoints. Token exchange, refresh and revocation use direct same-origin requests with redirects rejected, so the TLS or loopback-origin token channel is the trust anchor for the decoded ID-token claims; the client does not perform separate JWT signature verification. Provider rejections such as HTTP 400 `invalid_grant` clear the local session credential, and revocation is confirmed only for HTTP 200.
 
 Test builds require all public settings and distinct identifiers so Development and Test can coexist:
 
@@ -147,9 +147,9 @@ Test uses scheme `gymonefitness-test` and identifiers `uk.co.gymonefitness.mobil
 ### Session and failure behaviour
 
 - Access tokens stay in memory. Refresh tokens are stored with `WHEN_UNLOCKED_THIS_DEVICE_ONLY` under the existing Mobile #4 `gym.<hash>.refresh` scope keyed by environment and the API-mapped account ID; no account ID, token or workout data is written to SQLite, query keys, deep links or logs.
-- Refresh is single-flight per environment/account, rotates on every use, enforces 30-day inactivity and 90-day absolute limits from the original sign-in, and clears local credentials when the provider rejects a replay.
-- Sign-out revokes the refresh token, requests end-session, clears account query caches and requires explicit confirmation before discarding pending unsynchronised entries. Remote 401/403 revocation clears private view and credentials while preserving pending SQLite data for a safe local decision.
-- Account reads map 200 to the single opaque `accountId`, 401 to sign-in-required, 403 to access-denied, and transport/5xx failures to a retryable connection state. Late responses after sign-out or account replacement cannot restore or cache the previous account.
+- Refresh is single-flight per environment/account, rotates on every use, enforces 30-day inactivity and 90-day absolute limits from the original sign-in, and clears local credentials when the provider rejects a replay. Overlapping reads rejected for the same access token reuse any replacement token instead of rotating twice; late credentials from a cancelled or superseded operation are conditionally removed and revoked.
+- Confirming sign-out immediately removes private account access and query caches, then revokes the refresh token and requests end-session. Remote confirmation requires an HTTP 200 revocation and the exact registered sign-out callback with the generated state correlation; failures remain visible. Local cleanup failures are reported with what may remain on the device, and pending unsynchronised entries still require explicit discard before deletion. Remote 401/403 revocation clears the private view and credentials while preserving pending SQLite data for a safe local decision.
+- Account reads map 200 to the single opaque `accountId`, 401 to sign-in-required, 403 to access-denied, and transport/5xx failures to a retryable connection state. Late responses after sign-out, cancellation, account replacement or session expiry cannot restore, cache or clear the newer state.
 
 ### What is verified locally
 

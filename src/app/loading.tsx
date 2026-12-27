@@ -3,7 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { AccountPreview } from '@/features/foundation/AccountPreview';
 
 function showAccount() {
-  router.replace('/account');
+  router.replace({ pathname: '/account', params: { preview: '1' } });
 }
 
 export default function LoadingRoute() {

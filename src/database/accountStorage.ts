@@ -72,6 +72,10 @@ function storage(run: <T>(work: (scope: AccountScope) => Promise<T>) => Promise<
     saveRefreshToken: (token: string) => run(scope => protect(scope.refresh, token)),
     readRefreshToken: () => run(scope => SecureStore.getItemAsync(scope.refresh)),
     clearRefreshToken: () => run(scope => SecureStore.deleteItemAsync(scope.refresh)),
+    clearRefreshTokenIfMatches: (token: string) => run(async scope => {
+      const current = await SecureStore.getItemAsync(scope.refresh);
+      if (current === token) await SecureStore.deleteItemAsync(scope.refresh);
+    }),
 
     signOut: (discard = false) => run(async (scope) => {
       if (!discard) {
