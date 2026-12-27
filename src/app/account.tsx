@@ -1,7 +1,8 @@
-import { router } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 
-import { AccountScreen } from '@/features/foundation/AccountScreen';
+import { AuthEntry } from '@/features/auth/AuthEntry';
 
 export default function AccountRoute() {
-  return <AccountScreen onExit={() => router.dismissTo('/')} />;
+  const { preview } = useLocalSearchParams<{ preview?: string }>();
+  return <AuthEntry route="account" preview={preview === '1'} />;
 }

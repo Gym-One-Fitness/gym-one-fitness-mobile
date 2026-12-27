@@ -35,3 +35,19 @@ test('shared UI does not import routes, features, storage or API code', () => {
   }
   assert.deepEqual(violations, []);
 });
+
+test('route files stay focused on navigation and feature entry points', () => {
+  const routes = path.join(root, 'src', 'app');
+  const files = ts.sys.readDirectory(routes, ['.tsx']).filter(file => path.basename(file) !== '_layout.tsx');
+  assert.ok(files.length > 0);
+  const violations = [];
+  for (const source of files) {
+    const imports = ts.preProcessFile(ts.sys.readFile(source), true, true).importedFiles;
+    for (const { fileName } of imports) {
+      if (!fileName.startsWith('@/features/') && !fileName.startsWith('expo-router')) {
+        violations.push(path.relative(root, source) + ' -> ' + fileName);
+      }
+    }
+  }
+  assert.deepEqual(violations, []);
+});

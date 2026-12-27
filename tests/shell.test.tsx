@@ -11,6 +11,8 @@ const storage = {
   signOut: jest.fn(),
   readRefreshToken: jest.fn(),
   saveRefreshToken: jest.fn(),
+  clearRefreshToken: jest.fn(),
+  clearRefreshTokenIfMatches: jest.fn(),
 };
 
 beforeEach(() => {

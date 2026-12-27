@@ -2,7 +2,7 @@ import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import * as SQLite from 'expo-sqlite';
 
-import { accountScope, type AccountScope, createKey, type Environment, protect } from './accountScope';
+import { accountScope, accountScopeHash, type AccountScope, createKey, type Environment, protect, scopeForHash } from './accountScope';
 
 export type StorageStatus = 'empty' | 'pending' | 'locked';
 
@@ -63,11 +63,7 @@ async function pending(scope: AccountScope, save: boolean): Promise<StorageStatu
   }
 }
 
-export function accountStorage(environment: Environment, accountId: string) {
-  function run<T>(work: (scope: AccountScope) => Promise<T>) {
-    return serial(async () => work(await accountScope(environment, accountId)));
-  }
-
+function storage(run: <T>(work: (scope: AccountScope) => Promise<T>) => Promise<T>) {
   return {
     status: () => run(scope => pending(scope, false)),
     saveExample: () => run(scope => pending(scope, true)),
@@ -75,6 +71,11 @@ export function accountStorage(environment: Environment, accountId: string) {
     // The authentication client owns refresh credentials. Never copy them into UI state.
     saveRefreshToken: (token: string) => run(scope => protect(scope.refresh, token)),
     readRefreshToken: () => run(scope => SecureStore.getItemAsync(scope.refresh)),
+    clearRefreshToken: () => run(scope => SecureStore.deleteItemAsync(scope.refresh)),
+    clearRefreshTokenIfMatches: (token: string) => run(async scope => {
+      const current = await SecureStore.getItemAsync(scope.refresh);
+      if (current === token) await SecureStore.deleteItemAsync(scope.refresh);
+    }),
 
     signOut: (discard = false) => run(async (scope) => {
       if (!discard) {
@@ -87,4 +88,29 @@ export function accountStorage(environment: Environment, accountId: string) {
       return 'signedOut' as const;
     }),
   };
+}
+
+function scoped(load: () => Promise<AccountScope>) {
+  return storage(<T>(work: (scope: AccountScope) => Promise<T>) =>
+    serial(async () => work(await load())));
+}
+
+export function accountStorage(environment: Environment, accountId: string) {
+  return scoped(() => accountScope(environment, accountId));
+}
+
+export function accountStorageByHash(environment: Environment, hash: string) {
+  return scoped(async () => {
+    if (environment === 'preview' || environment === 'verification') {
+      // Hashes are only persisted for live environments; keep the same guarantee elsewhere.
+      if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('Invalid account scope.');
+      return scopeForHash(hash);
+    }
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('Invalid account scope.');
+    return scopeForHash(hash);
+  });
+}
+
+export async function liveScopeHash(environment: Environment, accountId: string) {
+  return accountScopeHash(environment, accountId);
 }

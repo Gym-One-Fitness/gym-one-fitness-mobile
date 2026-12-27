@@ -13,8 +13,9 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests",
     "test": "jest --runInBand",
-    "check": "npm run typecheck && npm run lint && node --test tests/architecture.test.cjs && npm test",
+    "check": "npm run typecheck && npm run lint && npm run api:verify && node --test tests/architecture.test.cjs && npm test",
     "api:generate": "orval",
+    "api:verify": "node scripts/verify-api-client.mjs && orval --outdated",
     "test:e2e": "maestro test .maestro/smoke.yaml"
   },
   "dependencies": {
@@ -22,6 +23,7 @@
     "@hookform/resolvers": "^5",
     "@tanstack/react-query": "^5",
     "expo": "~58.1.3",
+    "expo-auth-session": "58.0.21",
     "expo-constants": "~58.0.16",
     "expo-crypto": "~58.0.9",
     "expo-dev-client": "~58.0.23",
