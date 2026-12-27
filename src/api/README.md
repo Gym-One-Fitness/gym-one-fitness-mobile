@@ -2,20 +2,16 @@
 
 The [mobile shell](../../README.md) simulates the account journey locally. The API implements [the approved `GET /api/v1/account` contract](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/3df17fe32503405dbd25476b939d71742e11cf6c/contracts/v1/openapi.json). Connecting a signed-in development build to it belongs to [mobile #5](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/5).
 
-## Try generation locally
+## Pinned snapshot and generated client
 
-Use a fresh, disposable checkout of mobile `dev` with the docs repository beside it. Run `npm ci` at the mobile root first. Check that `openapi.json` and `src/api/generated/` contain no work you need to keep. The generator can replace its output.
+Mobile #6 tracks the approved contract snapshot in `openapi.json`, its pinned docs revision `3df17fe32503405dbd25476b939d71742e11cf6c` in `openapi.rev`, and the committed Orval output in `src/api/generated/gymOne.ts`. Run these from the mobile root after `npm ci`:
 
 ```sh
-revision=3df17fe32503405dbd25476b939d71742e11cf6c
-git -C ../gym-one-fitness-docs show "${revision}:contracts/v1/openapi.json" > openapi.json.tmp &&
-  mv openapi.json.tmp openapi.json &&
-  npm run api:generate
+npm run api:verify
+npm run api:generate
 ```
 
-If Git cannot find the revision, check the sibling path and fetch the missing docs history. Stop until `git show` succeeds. Using a moving branch or a running server's latest schema can silently change the client being tested.
-
-[Orval](../../orval.config.ts) generates `getCurrentAccount` and `useGetCurrentAccount` in `src/api/generated/gymOne.ts`. Check the relative path `/api/v1/account` and run `npm run typecheck`. Use `git check-ignore -v openapi.json src/api/generated/gymOne.ts` to confirm both files stay local. The [shared handoff](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/contracts/README.md#pin-and-verify-a-revision) describes the future `openapi.rev`, committed snapshot and CI regeneration check. Adopting that workflow requires reviewing the current ignore rules under mobile #5.
+`npm run api:verify` checks the revision pin and snapshot SHA256 and runs `orval --outdated` to detect drift between the snapshot and generated output. If you regenerate, use only the pinned snapshot from the [shared handoff](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/contracts/README.md#pin-and-verify-a-revision): update the snapshot, pin and generated output together in a reviewed change, never from a moving branch or a running server's latest schema. `orval` generates `getCurrentAccount` and `useGetCurrentAccount` in `src/api/generated/gymOne.ts`; check the relative path `/api/v1/account` and run `npm run typecheck`.
 
 ## Before using the generated code
 

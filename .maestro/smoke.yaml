@@ -1,0 +1,9 @@
+appId: uk.co.gymonefitness.mobile.test
+---
+# Launch smoke for an installed internal Test build only. Account states and native
+# accessibility evidence are recorded through Mobile #5 once available.
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Sign in"
+    timeout: 30000

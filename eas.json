@@ -1,7 +1,20 @@
 {
+  "cli": {
+    "version": ">= 28.5.0 < 29.0.0",
+    "appVersionSource": "local"
+  },
   "build": {
-    "development": { "developmentClient": true, "distribution": "internal" },
-    "preview": { "distribution": "internal" },
-    "production": {}
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "android": { "buildType": "apk" },
+      "env": { "APP_VARIANT": "development" }
+    },
+    "test": {
+      "distribution": "internal",
+      "environment": "test",
+      "android": { "buildType": "apk" },
+      "env": { "APP_VARIANT": "test" }
+    }
   }
 }
