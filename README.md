@@ -1,10 +1,10 @@
 # Gym One Fitness · Mobile
 
-The internal v0.1 shell runs on iOS and Android with React Native, Expo development builds, TypeScript and Expo Router. **Sign in** previews a fictional account locally. It accepts no credentials and makes no account request. Staging sign-in belongs to [mobile #5](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/5).
+The internal v0.1 app runs on iOS and Android with React Native, Expo development builds, TypeScript and Expo Router. In live development builds **Sign in** opens the system browser for the local Duende IdentityServer using authorisation code + PKCE, then reads `GET /api/v1/account`. The local fictional preview remains available through **Preview options** or when live auth is not configured.
 
 ## Prepare a checkout
 
-Start from `dev` for the internal build. Use Node 22.21.0 from [.nvmrc](.nvmrc) and npm. No environment file, signing secrets or backend are needed for the simulator and emulator. Run the following commands at the repository root. If you use a different Node version manager, select that version in place of `nvm use`.
+Start from `dev` for the internal build. Use Node 22.21.0 from [.nvmrc](.nvmrc) and npm. No environment file, signing secrets or backend are needed to run the preview or automated checks. Run the following commands at the repository root. If you use a different Node version manager, select that version in place of `nvm use`.
 
 ```sh
 nvm use
@@ -15,14 +15,15 @@ npm run check
 
 `npx expo install --check` compares the locked packages with Expo's current recommendations. On 25 December 2026 the [Foundation baseline](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/commit/5281f2c534a7b04214e89670d9c496576d85ec81) reported eight version mismatches after a clean install. If this check fails, record the packages and versions, keep the locked install for comparison and run the remaining checks separately. Review dependency changes and native rebuilds in a dedicated update.
 
-`npm run check` runs TypeScript, ESLint, [UI dependency checks](tests/architecture.test.cjs) and the default Jest preset. Also run `npm test -- --preset jest-expo/android` for Android. See the [engineering handoff](.github/ENGINEERING.md) and [build verification instructions](AGENTS.md) before submitting a change.
+`npm run check` runs TypeScript, ESLint, the generated-client drift check (`npm run api:verify`), [UI and route dependency checks](tests/architecture.test.cjs) and the default Jest preset. Also run `npm test -- --preset jest-expo/android` for Android and `node --test .github/scripts/check-pr.test.mjs` for the repository evidence checker. See the [engineering handoff](.github/ENGINEERING.md) and [build verification instructions](AGENTS.md) before submitting a change.
 
 | To investigate | Start here | Check |
 | --- | --- | --- |
 | Navigation, Back and cancelled loading | [Expo Router routes](src/app) and [Foundation screens](src/features/foundation) | [Shell tests](tests/shell.test.tsx) |
 | Busy controls, validation and accessible names | [Shared UI](src/ui) | [Control tests](tests/controls.test.tsx) |
 | A pending entry, a locked database or interrupted sign-out | [Account storage](src/database/accountStorage.ts) | [Storage tests](tests/storage.test.tsx) and [native restart checks](src/database/README.md#repeat-the-native-checks) |
-| The future authenticated request | [Account client guide](src/api/README.md) | Generate against the approved contract in a disposable checkout. The preview works without this step. |
+| The future authenticated request | [Account client guide](src/api/README.md) | Pinned contract, `npm run api:verify` and account response tests |
+| The authenticated account and OIDC client | [Auth entry](src/features/auth/AuthEntry.tsx), [auth service](src/auth/authService.ts) and [OIDC client](src/auth/oidc.ts) | Config, OIDC, session and UI tests under `tests/` |
 
 ## Launch locally
 
@@ -102,6 +103,57 @@ The reusable text field accepts a label, hint, correction and native input ref. 
 3. Choose **Sign out**. The warning explains that the entry has not synced and will be permanently deleted. Choose **Keep data and stay signed in** to cancel or **Discard and sign out** to clear this account on the device. Back from the preview leaves the saved entry in place.
 
 See [device storage](src/database/README.md) for the CLI checks, key recovery and results. The preview does not upload data or contact an identity service.
+
+## Authenticated account (Mobile #5)
+
+The narrower ticket scope in [mobile #5](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/5) connects the internal development build to the local/disposable OIDC authority and API. Live hosted Test checks remain unverified until API #11 and Mobile #6 internal builds exist.
+
+### Local development configuration
+
+Development defaults to the local Compose loopback services and is overridable with public build variables. No client secret belongs in the app.
+
+| Setting | Development default |
+| --- | --- |
+| API origin | `http://localhost:5100` |
+| OIDC issuer / discovery | `http://localhost:5101` |
+| Public client ID | `gym-mobile` |
+| Sign-in callback | `gymonefitness://oidc/callback` |
+| Sign-out callback | `gymonefitness://oidc/signed-out` |
+| Native scheme / application IDs | `gymonefitness` · `uk.co.gymonefitness.mobile` |
+
+On the iOS simulator, `localhost` reaches the host machine. On the Android emulator, first map both local services to the host and keep the issuer origin unchanged (`http://localhost:5101`):
+
+```sh
+adb -e reverse tcp:5100 tcp:5100
+adb -e reverse tcp:5101 tcp:5101
+```
+
+Start the API, identity and PostgreSQL services using the [API local Compose guide](https://github.com/Gym-One-Fitness/gym-one-fitness-api#start-with-docker-compose). Request `openid`, `gym.api` and `offline_access`; the provider returns an access token capped to 15 minutes by the client, a rotating refresh credential stored only in SecureStore under the account/environment hash, and ID-token claims validated for exact issuer, audience, subject, nonce, issuance and expiry.
+
+Test builds require all public settings and distinct identifiers so Development and Test can coexist:
+
+```sh
+APP_VARIANT=test \
+EXPO_PUBLIC_API_ORIGIN=https://<test-api-origin> \
+EXPO_PUBLIC_OIDC_ISSUER=https://<test-issuer-origin> \
+EXPO_PUBLIC_OIDC_CLIENT_ID=<public-test-client-id> \
+EXPO_PUBLIC_REDIRECT_URI=gymonefitness-test://oidc/callback \
+EXPO_PUBLIC_POST_LOGOUT_REDIRECT_URI=gymonefitness-test://oidc/signed-out \
+npx expo start --dev-client
+```
+
+Test uses scheme `gymonefitness-test` and identifiers `uk.co.gymonefitness.mobile.test`; missing or non-HTTPS Test origins fail configuration. Set `EXPO_PUBLIC_AUTH_MODE=preview` in Development to leave live auth unconfigured and keep the fictional local preview. The preview routes remain reachable from **Preview options** in live builds.
+
+### Session and failure behaviour
+
+- Access tokens stay in memory. Refresh tokens are stored with `WHEN_UNLOCKED_THIS_DEVICE_ONLY` under the existing Mobile #4 `gym.<hash>.refresh` scope keyed by environment and the API-mapped account ID; no account ID, token or workout data is written to SQLite, query keys, deep links or logs.
+- Refresh is single-flight per environment/account, rotates on every use, enforces 30-day inactivity and 90-day absolute limits from the original sign-in, and clears local credentials when the provider rejects a replay.
+- Sign-out revokes the refresh token, requests end-session, clears account query caches and requires explicit confirmation before discarding pending unsynchronised entries. Remote 401/403 revocation clears private view and credentials while preserving pending SQLite data for a safe local decision.
+- Account reads map 200 to the single opaque `accountId`, 401 to sign-in-required, 403 to access-denied, and transport/5xx failures to a retryable connection state. Late responses after sign-out or account replacement cannot restore or cache the previous account.
+
+### What is verified locally
+
+`npm run check`, the Android Jest preset, `npm run api:verify` and `node --test .github/scripts/check-pr.test.mjs` cover contract pin/reproducibility, generated-client drift, OIDC callback/claim/discovery rejection, refresh races/rotation/replay, limits, sign-out/pending data, query-key/cache isolation and live-screen states with deterministic fixtures. Manual iOS/Android development builds, real system-browser callbacks, VoiceOver/TalkBack, enlarged text and hosted Test evidence remain unverified until run on the declared devices and infrastructure.
 
 ## Rights and permissions
 

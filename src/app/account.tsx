@@ -1,7 +1,5 @@
-import { router } from 'expo-router';
-
-import { AccountScreen } from '@/features/foundation/AccountScreen';
+import { AuthEntry } from '@/features/auth/AuthEntry';
 
 export default function AccountRoute() {
-  return <AccountScreen onExit={() => router.dismissTo('/')} />;
+  return <AuthEntry route="account" />;
 }

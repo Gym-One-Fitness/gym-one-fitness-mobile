@@ -1,15 +1,5 @@
-import { router } from 'expo-router';
-
-import { ShellScreen } from '@/features/foundation/ShellScreen';
+import { AuthEntry } from '@/features/auth/AuthEntry';
 
 export default function SignedOutRoute() {
-  return (
-    <ShellScreen
-      title="You’re signed out"
-      description="Sign in to preview a fictional account. You won’t need an email address or password."
-      action="Sign in"
-      onOptions={() => router.navigate('/preview')}
-      onPress={() => router.navigate('/loading')}
-    />
-  );
+  return <AuthEntry route="signed-out" />;
 }

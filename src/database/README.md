@@ -1,10 +1,12 @@
 # Device storage
 
-[Mobile #4](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/4) covers the local storage foundation for OFF-001–OFF-004, AUTH-017 and SEC-003. Only the fictional example is implemented. Real sign-in, server-side revocation, workout logging, permission checks on reconnect and uploads are separate work.
+[Mobile #4](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/4) covers the local storage foundation for OFF-001–OFF-004, AUTH-017 and SEC-003. Mobile #5 adds the authenticated refresh credential under the same account scope while preserving the fictional preview. Server-side revocation, workout logging, permission checks on reconnect and uploads remain separate work.
 
 ## Account boundaries
 
 The [preview screen](../features/foundation/AccountScreen.tsx) uses fictional IDs in the `preview` environment. The native checks use a separate namespace. When connecting the [account client](../api/README.md), use the stable ID from the [account contract](https://github.com/Gym-One-Fitness/gym-one-fitness-docs/blob/main/contracts/README.md#foundation-account-read) and the environment. A hash of both inputs selects a database filename and two SecureStore items. Each database has a random 32-byte key. Only the authentication client should read refresh credentials. Keep credentials out of React state, logs and SQLite. Never save health reports in this cache.
+
+Mobile #5 adds `clearRefreshToken` for remote rejection or replay: it removes only `gym.<hash>.refresh` and the session index metadata, leaving the encrypted database and key intact so pending unsynchronised entries are not silently discarded. Explicit sign-out still checks pending data and requires confirmed discard before deleting the refresh credential, database and key. The session index stores only the environment, hashed scope, original sign-in time and last refresh time — never plaintext account IDs or tokens.
 
 The storage module serialises access and closes each SQLCipher connection after use. It requires a cipher before creating a table. Repeating **Save example entry** uses the same row ID. Sign-out checks for pending entries again before removing the refresh credential, database and key.
 

@@ -8,6 +8,12 @@ export default defineConfig({
       client: 'react-query',
       httpClient: 'fetch',
       mode: 'single',
+      override: {
+        mutator: {
+          path: './src/api/http.ts',
+          name: 'apiFetch',
+        },
+      },
     },
   },
 });
