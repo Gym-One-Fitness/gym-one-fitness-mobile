@@ -13,6 +13,12 @@ export default defineConfig({
           path: './src/api/http.ts',
           name: 'apiFetch',
         },
+        query: {
+          queryKey: {
+            path: './src/api/accountQueryScope.ts',
+            name: 'scopedAccountQueryKey',
+          },
+        },
       },
     },
   },

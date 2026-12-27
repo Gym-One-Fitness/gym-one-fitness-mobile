@@ -257,3 +257,16 @@ test('sign-out navigation keeps cleanup warnings visible instead of presenting a
   expect(screen.getByText(/Saved local data is locked and could not be removed/)).toBeVisible();
   expect(screen.queryByText(accountId, { includeHiddenElements: true })).toBeNull();
 });
+
+test.each([
+  [{ status: 'denied' as const, traceId: 'trace-denied-1' }, /You don’t have access to this account/],
+  [{ status: 'sign-in-required' as const, traceId: 'trace-required-2' }, /Sign in to view your account/],
+  [{ status: 'unavailable' as const, traceId: 'trace-unavailable-3' }, /We couldn’t reach the service/],
+])('live failure state displays its sanitized support trace ID: $0', async (snapshot, heading) => {
+  mockInitialSnapshot = snapshot;
+  await renderRouter('./src/app');
+  await settle();
+  expect(screen.getByRole('header', { name: heading })).toBeVisible();
+  expect(screen.getByText(`Support reference: ${snapshot.traceId}`)).toBeVisible();
+  expect(screen.queryByText('Account ID', { includeHiddenElements: true })).toBeNull();
+});

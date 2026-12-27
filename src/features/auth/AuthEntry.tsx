@@ -9,6 +9,15 @@ import { ShellScreen } from '@/features/foundation/ShellScreen';
 import { Button } from '@/ui/Button';
 import { useQuery } from '@tanstack/react-query';
 
+function SupportReference({ traceId }: { traceId?: string }) {
+  if (!traceId) return null;
+  return (
+    <Text selectable className="text-hint text-muted">
+      Support reference: {traceId}
+    </Text>
+  );
+}
+
 function PreviewSignedOut() {
   return (
     <ShellScreen
@@ -75,7 +84,9 @@ function LiveStatus({ route }: { route: 'signed-out' | 'account' }) {
           void auth.clearDenied().then(() => router.replace('/'));
         }}
         onBack={() => { void auth.clearDenied().then(() => router.replace('/')); }}
-      />
+      >
+        <SupportReference traceId={snapshot.traceId} />
+      </ShellScreen>
     );
   }
   if (snapshot.status === 'unavailable') {
@@ -84,7 +95,9 @@ function LiveStatus({ route }: { route: 'signed-out' | 'account' }) {
         title="Connection error"
         error="We couldn’t reach the service. Check your connection and try again."
         onRetry={() => { void auth.retry(); }}
-      />
+      >
+        <SupportReference traceId={snapshot.traceId} />
+      </ShellScreen>
     );
   }
   if (snapshot.status === 'sign-in-required') {
@@ -95,7 +108,9 @@ function LiveStatus({ route }: { route: 'signed-out' | 'account' }) {
         action="Sign in"
         onPress={() => { void auth.signIn(); }}
         onBack={() => router.replace('/')}
-      />
+      >
+        <SupportReference traceId={snapshot.traceId} />
+      </ShellScreen>
     );
   }
   const signOutWarning = snapshot.reason === 'signout-revoke-failed'
@@ -180,7 +195,9 @@ function SignedInAccount() {
         action="Sign in"
         onPress={() => { void auth.signIn(); }}
         onBack={() => router.replace('/')}
-      />
+      >
+        <SupportReference traceId={result.traceId} />
+      </ShellScreen>
     );
   }
   if (result && result.kind === 'denied') {
@@ -190,7 +207,9 @@ function SignedInAccount() {
         action="Sign out"
         onPress={() => { void auth.clearDenied().then(() => router.replace('/')); }}
         onBack={() => { void auth.clearDenied().then(() => router.replace('/')); }}
-      />
+      >
+        <SupportReference traceId={result.traceId} />
+      </ShellScreen>
     );
   }
   if (query.isError || result?.kind === 'unavailable') {
@@ -200,7 +219,9 @@ function SignedInAccount() {
         error="We couldn’t load your account. Check your connection and try again."
         onRetry={() => { void query.refetch(); }}
         busy={query.isFetching}
-      />
+      >
+        <SupportReference traceId={result?.kind === 'unavailable' ? result.traceId : undefined} />
+      </ShellScreen>
     );
   }
 

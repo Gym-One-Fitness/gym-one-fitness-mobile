@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { interpretAccountResponse, accountQueryKey, readCurrentAccount } from '@/api/accountClient';
+import { setAccountQueryScope } from '@/api/accountQueryScope';
+import { getGetCurrentAccountQueryKey } from '@/api/generated/gymOne';
 import { apiFetch } from '@/api/http';
 import { resolveExpoConfig } from '../app.config';
 
@@ -39,6 +41,8 @@ test('pinned contract snapshot and generated output are committed and reproducib
     .toBe('f48d2cba2829ddf866529488c3e6d5830292976b92c44968bf37491103d0b56d');
   const generated = readFileSync('src/api/generated/gymOne.ts', 'utf8');
   expect(generated).toContain("import { apiFetch } from '../http';");
+  expect(generated).toContain("import { scopedAccountQueryKey } from '../accountQueryScope';");
+  expect(generated).not.toContain('`/api/v1/account`\n    ] as const');
   expect(generated).not.toContain('localhost');
   expect(resolveExpoConfig({}).extra).toBeDefined();
 });
@@ -69,8 +73,11 @@ test('account response interpretation is strict and maps status before rendering
     .toEqual({ kind: 'sign-in-required', traceId: 'safeTrace-1' });
   expect(interpretAccountResponse({ status: 403, data: problem(403, 'ACCOUNT_ACCESS_DENIED') }))
     .toEqual({ kind: 'denied', traceId: 'safeTrace-1' });
-  expect(interpretAccountResponse({ status: 401, data: problem(401, 'OTHER_CODE') })).toEqual({ kind: 'unavailable' });
+  expect(interpretAccountResponse({ status: 401, data: problem(401, 'OTHER_CODE') }))
+    .toEqual({ kind: 'unavailable', traceId: 'safeTrace-1' });
   expect(interpretAccountResponse({ status: 500, data: {} })).toEqual({ kind: 'unavailable' });
+  expect(interpretAccountResponse({ status: 500, data: problem(500, 'INTERNAL_ERROR') }))
+    .toEqual({ kind: 'unavailable', traceId: 'safeTrace-1' });
   expect(interpretAccountResponse({ status: 403, data: problem(403, 'ACCOUNT_ACCESS_DENIED') })).toEqual({ kind: 'denied', traceId: 'safeTrace-1' });
   expect(interpretAccountResponse({ status: 403, data: { ...problem(403, 'ACCOUNT_ACCESS_DENIED'), traceId: 'bad trace/id' } }))
     .toEqual({ kind: 'denied' });
@@ -101,4 +108,17 @@ test('account query keys isolate environment and validated session identity', ()
   expect(accountQueryKey('development', 'session-a')).toEqual(['account', 'development', 'session-a']);
   expect(accountQueryKey('development', 'session-a')).not.toEqual(accountQueryKey('test', 'session-a'));
   expect(accountQueryKey('development', 'session-a')).not.toEqual(accountQueryKey('development', 'session-b'));
+});
+
+test('generated account query key uses the active validated scope and refuses unscoped use', () => {
+  try {
+    setAccountQueryScope(null);
+    expect(() => getGetCurrentAccountQueryKey()).toThrow('Account query requires an active environment and session scope.');
+    setAccountQueryScope({ environment: 'development', sessionId: 'session-a' });
+    expect(getGetCurrentAccountQueryKey()).toEqual(['account', 'development', 'session-a']);
+    setAccountQueryScope({ environment: 'test', sessionId: 'session-b' });
+    expect(getGetCurrentAccountQueryKey()).toEqual(['account', 'test', 'session-b']);
+  } finally {
+    setAccountQueryScope(null);
+  }
 });

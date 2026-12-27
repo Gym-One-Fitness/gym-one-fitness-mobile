@@ -98,6 +98,7 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
   let snapshot: AuthSnapshot = { status: 'restoring' };
   const listeners = new Set<() => void>();
   let active: ActiveSession | null = null;
+  let deniedSession: { idToken?: string; refreshToken: string | null } | null = null;
   let flowEpoch = 0;
   let attempt = 0;
   let signInPromise: Promise<AuthSnapshot> | null = null;
@@ -134,7 +135,7 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
   }
 
   async function revokeQuietly(token: string) {
-    await oidc.revoke(token).catch(() => false);
+    return oidc.revoke(token).catch(() => false);
   }
 
   async function discardOwnedCredentials(scopeHash: string, token: string, metas: PersistedSession[]) {
@@ -149,6 +150,7 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
     const cleanupEpoch = flowEpoch;
     const scopeHash = knownScopeHash ?? active?.scopeHash;
     active = null;
+    if (next.status !== 'denied') deniedSession = null;
     setSnapshot(next);
     if (scopeHash && flowEpoch === cleanupEpoch) {
       await storage.clearRefreshToken(scopeHash).catch(() => undefined);
@@ -225,6 +227,7 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
 
   async function runSignIn(): Promise<AuthSnapshot> {
     lastAction = 'signIn';
+    deniedSession = null;
     const currentAttempt = ++attempt;
     flowEpoch += 1;
     const epoch = flowEpoch;
@@ -311,14 +314,24 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
       setSnapshot({ status: 'signed-in', accountId: account.accountId, sessionId: id });
       return snapshot;
     }
-    await revokeQuietly(tokens.refreshToken);
+    const revoked = await revokeQuietly(tokens.refreshToken);
     if (!current()) return snapshot;
     if (account.kind === 'denied') {
+      deniedSession = {
+        idToken: tokens.idToken,
+        refreshToken: revoked ? null : tokens.refreshToken,
+      };
       setSnapshot({ status: 'denied', traceId: account.traceId });
     } else if (account.kind === 'unavailable') {
-      setSnapshot({ status: 'unavailable' });
+      setSnapshot({
+        status: 'unavailable',
+        ...(account.traceId ? { traceId: account.traceId } : {}),
+      });
     } else {
-      setSnapshot({ status: 'sign-in-required' });
+      setSnapshot({
+        status: 'sign-in-required',
+        ...(account.traceId ? { traceId: account.traceId } : {}),
+      });
     }
     return snapshot;
   }
@@ -345,6 +358,7 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
   async function runRestore(): Promise<AuthSnapshot> {
     lastAction = 'restore';
     if (active) return snapshot;
+    deniedSession = null;
     const epoch = flowEpoch;
     const guard = () => epoch === flowEpoch;
     setSnapshot({ status: 'loading-account' });
@@ -387,14 +401,25 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
         return snapshot;
       }
       if (account.kind === 'denied') {
+        deniedSession = {
+          idToken: tokens.idToken,
+          refreshToken: tokens.refreshToken,
+        };
+        void revokeQuietly(tokens.refreshToken);
         await expireSession({ status: 'denied', traceId: account.traceId }, meta.scopeHash);
         return snapshot;
       }
       if (account.kind === 'sign-in-required') {
-        await expireSession({ status: 'sign-in-required' }, meta.scopeHash);
+        await expireSession({
+          status: 'sign-in-required',
+          ...(account.traceId ? { traceId: account.traceId } : {}),
+        }, meta.scopeHash);
         return snapshot;
       }
-      setSnapshot({ status: 'unavailable' });
+      setSnapshot({
+        status: 'unavailable',
+        ...(account.traceId ? { traceId: account.traceId } : {}),
+      });
       return snapshot;
     } catch (error) {
       if (!guard()) return snapshot;
@@ -489,11 +514,22 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
           continue;
         }
         if (account.kind === 'denied') {
+          const refreshToken = await storage.readRefreshToken(session.scopeHash).catch(() => null);
+          if (!current() || signal?.aborted) return { kind: 'sign-in-required' };
+          deniedSession = {
+            idToken: session.idToken,
+            refreshToken,
+          };
+          if (refreshToken) void revokeQuietly(refreshToken);
           await expireSession({ status: 'denied', traceId: account.traceId }, session.scopeHash);
           return account;
         }
         if (didRefreshFor401) {
-          await expireSession({ status: 'sign-in-required', reason: 'expired' }, session.scopeHash);
+          await expireSession({
+            status: 'sign-in-required',
+            reason: 'expired',
+            ...(account.traceId ? { traceId: account.traceId } : {}),
+          }, session.scopeHash);
           return { kind: 'sign-in-required' };
         }
         didRefreshFor401 = true;
@@ -521,21 +557,28 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
     attempt += 1;
     signInPromise = null;
     restorePromise = null;
+    deniedSession = null;
     if (!session) {
       const pendingMeta = await storage.readIndex().catch(() => null);
-      if (pendingMeta) {
-        const token = await storage.readRefreshToken(pendingMeta.scopeHash).catch(() => null);
-        await storage.clearIndexIfMatches(pendingMeta).catch(() => undefined);
-        if (token) await storage.clearRefreshTokenIfMatches(pendingMeta.scopeHash, token).catch(() => undefined);
+      if (!pendingMeta) {
+        setSnapshot({ status: 'signed-out' });
+        return { kind: 'signed-out', remoteRevocationFailed: false };
       }
-      setSnapshot({ status: 'signed-out' });
-      return { kind: 'signed-out', remoteRevocationFailed: false };
+      const token = await storage.readRefreshToken(pendingMeta.scopeHash).catch(() => null);
+      await storage.clearIndexIfMatches(pendingMeta).catch(() => undefined);
+      if (token) await storage.clearRefreshTokenIfMatches(pendingMeta.scopeHash, token).catch(() => undefined);
+      const revoked = token ? await oidc.revoke(token).catch(() => false) : true;
+      const remoteRevocationFailed = !revoked;
+      setSnapshot(remoteRevocationFailed
+        ? { status: 'signed-out', reason: 'signout-revoke-failed' }
+        : { status: 'signed-out' });
+      return { kind: 'signed-out', remoteRevocationFailed };
     }
     active = null;
     setSnapshot({ status: 'signing-out' });
     const refreshToken = await storage.readRefreshToken(session.scopeHash).catch(() => null);
-    const revoked = refreshToken ? await oidc.revoke(refreshToken).catch(() => false) : true;
-    const ended = await oidc.endSession(session.idToken).catch(() => false);
+    // Clear local credentials before any remote call or browser round trip so a
+    // relaunch during pending revocation cannot restore the former session.
     let storageResult: StorageStatus | 'signedOut' | 'failed';
     try {
       storageResult = await storage.signOut(session.scopeHash, discard);
@@ -547,6 +590,8 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
     }
     let indexFailed = false;
     await storage.clearIndex().catch(() => { indexFailed = true; });
+    const revoked = refreshToken ? await oidc.revoke(refreshToken).catch(() => false) : true;
+    const ended = await oidc.endSession(session.idToken).catch(() => false);
     const remoteRevocationFailed = !revoked || !ended;
     const localDataRemaining: LocalCleanupIssue | undefined = storageResult === 'signedOut'
       ? (indexFailed ? 'unknown' : undefined)
@@ -588,7 +633,29 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
   }
 
   async function clearDenied() {
-    await expireSession({ status: 'signed-out' });
+    const session = active;
+    const pending = deniedSession;
+    deniedSession = null;
+    flowEpoch += 1;
+    attempt += 1;
+    signInPromise = null;
+    restorePromise = null;
+    active = null;
+    setSnapshot({ status: 'signing-out' });
+    let revoked = true;
+    let ended = true;
+    if (pending) {
+      if (pending.refreshToken) revoked = await oidc.revoke(pending.refreshToken).catch(() => false);
+      ended = await oidc.endSession(pending.idToken).catch(() => false);
+    }
+    if (session) {
+      await storage.clearRefreshToken(session.scopeHash).catch(() => undefined);
+      await storage.clearIndex().catch(() => undefined);
+    }
+    const remoteRevocationFailed = !revoked || !ended;
+    setSnapshot(remoteRevocationFailed
+      ? { status: 'signed-out', reason: 'signout-revoke-failed' }
+      : { status: 'signed-out' });
     return { kind: 'signed-out' as const };
   }
 

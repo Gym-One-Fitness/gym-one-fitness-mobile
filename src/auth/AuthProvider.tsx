@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
 import { accountQueryKey, type AccountReadResult } from '@/api/accountClient';
+import { setAccountQueryScope } from '@/api/accountQueryScope';
 import { getPublicConfig, type PublicAuthConfig } from '@/config/publicConfig';
 
 import { createAuthService, type AuthService, type AuthSnapshot, type SignOutResult } from './authService';
@@ -36,6 +37,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!service) return;
     void service.restore();
   }, [service]);
+
+  useEffect(() => {
+    setAccountQueryScope(config && snapshot.status === 'signed-in' && snapshot.sessionId && snapshot.accountId
+      ? { environment: config.environment, sessionId: snapshot.sessionId }
+      : null);
+    return () => setAccountQueryScope(null);
+  }, [config, snapshot.status, snapshot.sessionId, snapshot.accountId]);
 
   useEffect(() => {
     if (!config || !service) return;

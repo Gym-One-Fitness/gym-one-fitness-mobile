@@ -2,7 +2,10 @@ import { z } from 'zod';
 
 import type { PublicAuthConfig } from '@/config/publicConfig';
 
+import { accountQueryKey } from './accountQueryScope';
 import { getCurrentAccount } from './generated/gymOne';
+
+export { accountQueryKey } from './accountQueryScope';
 
 const accountSchema = z.object({ accountId: z.string().uuid() }).strict();
 const problemSchema = z.object({
@@ -19,7 +22,7 @@ export type AccountReadResult =
   | { kind: 'signed-in'; accountId: string }
   | { kind: 'sign-in-required'; traceId?: string }
   | { kind: 'denied'; traceId?: string }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable'; traceId?: string };
 
 export type AccountRequest = {
   config: Pick<PublicAuthConfig, 'apiOrigin'>;
@@ -50,7 +53,9 @@ export function interpretAccountResponse(response: { status: number; data: unkno
       return traceId ? { kind: 'denied', traceId } : { kind: 'denied' };
     }
   }
-  return { kind: 'unavailable' };
+  const problem = problemSchema.safeParse(response.data);
+  const traceId = problem.success ? traceIdOf(problem.data.traceId) : undefined;
+  return traceId ? { kind: 'unavailable', traceId } : { kind: 'unavailable' };
 }
 
 export async function readCurrentAccount(request: AccountRequest): Promise<AccountReadResult> {
@@ -68,8 +73,4 @@ export async function readCurrentAccount(request: AccountRequest): Promise<Accou
   } catch {
     return { kind: 'unavailable' };
   }
-}
-
-export function accountQueryKey(environment: PublicAuthConfig['environment'], sessionId: string) {
-  return ['account', environment, sessionId] as const;
 }

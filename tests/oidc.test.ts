@@ -420,3 +420,36 @@ test('credential requests reject redirected response URLs and cross-origin token
   })).rejects.toMatchObject({ reason: 'issuer_mismatch' });
   expect(fetchSpy).not.toHaveBeenCalled();
 });
+
+test('installed code exchange rejects redirects and sends the PKCE verifier only to the token endpoint', async () => {
+  const loaded = discovery(devConfig);
+  const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(fetchResponse(200, {
+    access_token: 'access-1',
+    refresh_token: 'refresh-1',
+    id_token: 'id-1',
+    token_type: 'Bearer',
+    expires_in: 900,
+  }));
+  const raw = await expoOidcTransport.exchange({
+    config: devConfig,
+    discovery: loaded,
+    code: 'code-1',
+    codeVerifier: 'verifier-1',
+  });
+  expect(raw).toMatchObject({
+    accessToken: 'access-1',
+    refreshToken: 'refresh-1',
+    idToken: 'id-1',
+    tokenType: 'Bearer',
+    expiresIn: 900,
+  });
+  const [url, init] = fetchSpy.mock.calls[0]!;
+  expect(url).toBe(loaded.tokenEndpoint);
+  expect(init).toMatchObject({ method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store' });
+  const body = String(init?.body);
+  expect(body).toContain('grant_type=authorization_code');
+  expect(body).toContain('code=code-1');
+  expect(body).toContain('code_verifier=verifier-1');
+  expect(body).toContain(`redirect_uri=${encodeURIComponent(devConfig.redirectUri)}`);
+  expect(String(url)).not.toContain('verifier-1');
+});

@@ -700,3 +700,178 @@ test('sign-out during a rotated-token credential write cannot revive the refresh
   expect(storage.getIndex()).toBeNull();
   expect(oidc.revoke).toHaveBeenCalledWith('refresh-2');
 });
+
+test.each(['revoke', 'endSession'] as const)(
+  'relaunch during pending %s cannot restore a confirmed sign-out',
+  async pendingCall => {
+    const storage = createFakeStorage();
+    const pending = deferred<boolean>();
+    const fetchImpl = apiFetch(() => response(200, { accountId }));
+    const { service } = createService({
+      storage,
+      fetchImpl,
+      now: () => start,
+      oidc: pendingCall === 'revoke'
+        ? { revoke: jest.fn(() => pending.promise) }
+        : { endSession: jest.fn(() => pending.promise) },
+    });
+    await service.signIn();
+    const signingOut = service.signOut();
+    await flush();
+    expect(service.getSnapshot()).toEqual({ status: 'signing-out' });
+    expect(storage.refresh.size).toBe(0);
+    expect(storage.getIndex()).toBeNull();
+    const relaunched = createService({ storage, fetchImpl, now: () => start });
+    await expect(relaunched.service.restore()).resolves.toEqual({ status: 'signed-out' });
+    pending.resolve(true);
+    await expect(signingOut).resolves.toMatchObject({ kind: 'signed-out', remoteRevocationFailed: false });
+  },
+);
+
+test('denied active session revokes the refresh token and ends the identity session on sign-out', async () => {
+  const storage = createFakeStorage();
+  let status = 200;
+  const fetchImpl = apiFetch(() => response(status, status === 200 ? { accountId } : problem(403, 'ACCOUNT_ACCESS_DENIED')));
+  const { service, oidc } = createService({ storage, fetchImpl, now: () => start });
+  await service.signIn();
+  status = 403;
+  await expect(service.loadAccount()).resolves.toEqual({ kind: 'denied', traceId: 'trace-1' });
+  await flush();
+  expect(service.getSnapshot()).toEqual({ status: 'denied', traceId: 'trace-1' });
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+  expect(storage.statuses.size).toBe(0);
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-1');
+  await service.clearDenied();
+  expect(service.getSnapshot()).toEqual({ status: 'signed-out' });
+  expect(oidc.endSession).toHaveBeenCalledWith('id-1');
+});
+
+test('denied restore revokes the rotated refresh token and ends the identity session on sign-out', async () => {
+  const storage = createFakeStorage();
+  const hash = createHash('sha256').update(JSON.stringify(['development', accountId])).digest('hex');
+  storage.setIndex({ version: 1, environment: 'development', scopeHash: hash, signedInAt: start, lastRefreshAt: start });
+  storage.refresh.set(hash, 'refresh-1');
+  const fetchImpl = apiFetch(() => response(403, problem(403, 'ACCOUNT_ACCESS_DENIED')));
+  const { service, oidc } = createService({ storage, fetchImpl, now: () => start });
+  await expect(service.restore()).resolves.toEqual({ status: 'denied', traceId: 'trace-1' });
+  await flush();
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-2');
+  await service.clearDenied();
+  expect(oidc.endSession).toHaveBeenCalledWith('id-1');
+  expect(service.getSnapshot()).toEqual({ status: 'signed-out' });
+});
+
+test('initial denied sign-in ends the identity session on explicit sign-out', async () => {
+  const storage = createFakeStorage();
+  const fetchImpl = apiFetch(() => response(403, problem(403, 'ACCOUNT_ACCESS_DENIED')));
+  const { service, oidc } = createService({ storage, fetchImpl, now: () => start });
+  await expect(service.signIn()).resolves.toEqual({ status: 'denied', traceId: 'trace-1' });
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-1');
+  await service.clearDenied();
+  expect(oidc.endSession).toHaveBeenCalledWith('id-1');
+  expect(service.getSnapshot()).toEqual({ status: 'signed-out' });
+});
+
+test('failed remote sign-out from a denied session is reported after local access is removed', async () => {
+  const storage = createFakeStorage();
+  const fetchImpl = apiFetch(() => response(403, problem(403, 'ACCOUNT_ACCESS_DENIED')));
+  const { service } = createService({
+    storage,
+    fetchImpl,
+    now: () => start,
+    oidc: { revoke: jest.fn(async () => true), endSession: jest.fn(async () => false) },
+  });
+  await service.signIn();
+  await service.clearDenied();
+  expect(service.getSnapshot()).toEqual({ status: 'signed-out', reason: 'signout-revoke-failed' });
+});
+
+test('sign-in and restore preserve safe support trace IDs for API failures', async () => {
+  const denied = createService({
+    storage: createFakeStorage(),
+    fetchImpl: apiFetch(() => response(403, problem(403, 'ACCOUNT_ACCESS_DENIED'))),
+    now: () => start,
+  });
+  await expect(denied.service.signIn()).resolves.toEqual({ status: 'denied', traceId: 'trace-1' });
+
+  const unauthenticated = createService({
+    storage: createFakeStorage(),
+    fetchImpl: apiFetch(() => response(401, problem(401, 'AUTHENTICATION_REQUIRED'))),
+    now: () => start,
+  });
+  await expect(unauthenticated.service.signIn()).resolves.toEqual({ status: 'sign-in-required', traceId: 'trace-1' });
+
+  const unavailable = createService({
+    storage: createFakeStorage(),
+    fetchImpl: apiFetch(() => response(503, problem(503, 'SERVICE_UNAVAILABLE'))),
+    now: () => start,
+  });
+  await expect(unavailable.service.signIn()).resolves.toEqual({ status: 'unavailable', traceId: 'trace-1' });
+
+  const storage = createFakeStorage();
+  const hash = createHash('sha256').update(JSON.stringify(['development', accountId])).digest('hex');
+  storage.setIndex({ version: 1, environment: 'development', scopeHash: hash, signedInAt: start, lastRefreshAt: start });
+  storage.refresh.set(hash, 'refresh-1');
+  const restored = createService({
+    storage,
+    fetchImpl: apiFetch(() => response(401, problem(401, 'AUTHENTICATION_REQUIRED'))),
+    now: () => start,
+  });
+  await expect(restored.service.restore()).resolves.toEqual({ status: 'sign-in-required', traceId: 'trace-1' });
+});
+
+test('access-token lifetime is capped at 15 minutes even when the provider issues a longer token', async () => {
+  const storage = createFakeStorage();
+  let clock = start;
+  const { service, oidc } = createService({
+    storage,
+    fetchImpl: apiFetch(() => response(200, { accountId })),
+    now: () => clock,
+    oidc: { signIn: jest.fn(async () => ({ kind: 'success' as const, tokens: tokens({ expiresIn: 3600 }) })) },
+  });
+  await service.signIn();
+  clock += 14 * 60 * 1000;
+  expect(await service.loadAccount()).toEqual({ kind: 'signed-in', accountId });
+  expect(oidc.refresh).not.toHaveBeenCalled();
+  clock += 60 * 1000 + 1;
+  expect(await service.loadAccount()).toEqual({ kind: 'signed-in', accountId });
+  expect(oidc.refresh).toHaveBeenCalledTimes(1);
+});
+
+test('restore clears credentials when the validated API account does not match the stored scope', async () => {
+  const storage = createFakeStorage();
+  const hash = createHash('sha256').update(JSON.stringify(['development', accountId])).digest('hex');
+  storage.setIndex({ version: 1, environment: 'development', scopeHash: hash, signedInAt: start, lastRefreshAt: start });
+  storage.refresh.set(hash, 'refresh-1');
+  const otherAccount = '01a27100-0000-7000-8000-000000000002';
+  const { service } = createService({
+    storage,
+    fetchImpl: apiFetch(() => response(200, { accountId: otherAccount })),
+    now: () => start,
+  });
+  await expect(service.restore()).resolves.toEqual({ status: 'sign-in-required' });
+  expect(service.getSnapshot()).toEqual({ status: 'sign-in-required' });
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+});
+
+test('sign-out without an active in-memory session revokes any persisted refresh credential and reports failure', async () => {
+  const storage = createFakeStorage();
+  const hash = createHash('sha256').update(JSON.stringify(['development', accountId])).digest('hex');
+  storage.setIndex({ version: 1, environment: 'development', scopeHash: hash, signedInAt: start, lastRefreshAt: start });
+  storage.refresh.set(hash, 'refresh-persisted');
+  const { service, oidc } = createService({
+    storage,
+    fetchImpl: apiFetch(() => response(200, { accountId })),
+    now: () => start,
+    oidc: { revoke: jest.fn(async () => false) },
+  });
+  await expect(service.signOut()).resolves.toEqual({ kind: 'signed-out', remoteRevocationFailed: true });
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-persisted');
+  expect(storage.refresh.size).toBe(0);
+  expect(storage.getIndex()).toBeNull();
+  expect(service.getSnapshot()).toEqual({ status: 'signed-out', reason: 'signout-revoke-failed' });
+});

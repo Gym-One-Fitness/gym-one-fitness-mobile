@@ -21,6 +21,7 @@ import type {
 } from '@tanstack/react-query';
 
 import { apiFetch } from '../http';
+import { scopedAccountQueryKey } from '../accountQueryScope';
 export interface CurrentAccount {
   /** Opaque gym user identifier, stable across clients and linked sign-in methods within this environment. */
   accountId: string;
@@ -121,20 +122,16 @@ export const getCurrentAccount = async ( options?: Parameters<typeof apiFetch>[1
 
 
 
-export const getGetCurrentAccountQueryKey = () => {
-    const queryKey = [
-    `/api/v1/account`
-    ] as const;
-    return queryKey as DataTag<typeof queryKey, Awaited<ReturnType<typeof getCurrentAccount>>, AuthenticationRequired | AccountAccessDenied>;
-    }
+export const getGetCurrentAccountQueryKey = () =>
+    scopedAccountQueryKey({  }, { url: `/api/v1/account` });
 
 
-export const getGetCurrentAccountQueryOptions = <TData = Awaited<ReturnType<typeof getCurrentAccount>>, TError = AuthenticationRequired | AccountAccessDenied>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCurrentAccount>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+export const useGetCurrentAccountQueryOptions = <TData = Awaited<ReturnType<typeof getCurrentAccount>>, TError = AuthenticationRequired | AccountAccessDenied>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCurrentAccount>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getGetCurrentAccountQueryKey();
+  const queryKey =  scopedAccountQueryKey({  }, { url: `/api/v1/account`, queryOptions });
 
 
 
@@ -196,7 +193,7 @@ export function useGetCurrentAccount<TData = Awaited<ReturnType<typeof getCurren
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCurrentAccount>>, TError> } {
 
-  const queryOptions = getGetCurrentAccountQueryOptions(options)
+  const queryOptions = useGetCurrentAccountQueryOptions(options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCurrentAccount>>, TError> };
 
