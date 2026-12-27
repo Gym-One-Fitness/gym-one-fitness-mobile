@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { interpretAccountResponse, accountQueryKey, readCurrentAccount } from '@/api/accountClient';
-import { setAccountQueryScope } from '@/api/accountQueryScope';
+import { scopedAccountQueryKey, setAccountQueryScope } from '@/api/accountQueryScope';
 import { getGetCurrentAccountQueryKey } from '@/api/generated/gymOne';
 import { apiFetch } from '@/api/http';
 import { resolveExpoConfig } from '../app.config';
@@ -110,12 +110,20 @@ test('account query keys isolate environment and validated session identity', ()
   expect(accountQueryKey('development', 'session-a')).not.toEqual(accountQueryKey('development', 'session-b'));
 });
 
-test('generated account query key uses the active validated scope and refuses unscoped use', () => {
+test('generated account query key uses the active validated scope and refuses unscoped or mismatched keys', () => {
   try {
     setAccountQueryScope(null);
     expect(() => getGetCurrentAccountQueryKey()).toThrow('Account query requires an active environment and session scope.');
+    expect(() => scopedAccountQueryKey({}, { queryOptions: { queryKey: ['account', 'development', 'session-a'] } }))
+      .toThrow('Account query requires an active environment and session scope.');
     setAccountQueryScope({ environment: 'development', sessionId: 'session-a' });
     expect(getGetCurrentAccountQueryKey()).toEqual(['account', 'development', 'session-a']);
+    expect(scopedAccountQueryKey({}, { queryOptions: { queryKey: ['account', 'development', 'session-a'] } }))
+      .toEqual(['account', 'development', 'session-a']);
+    expect(() => scopedAccountQueryKey({}, { queryOptions: { queryKey: ['account'] } }))
+      .toThrow('Account query key must match the active environment and session scope.');
+    expect(() => scopedAccountQueryKey({}, { queryOptions: { queryKey: ['account', 'development', 'session-b'] } }))
+      .toThrow('Account query key must match the active environment and session scope.');
     setAccountQueryScope({ environment: 'test', sessionId: 'session-b' });
     expect(getGetCurrentAccountQueryKey()).toEqual(['account', 'test', 'session-b']);
   } finally {

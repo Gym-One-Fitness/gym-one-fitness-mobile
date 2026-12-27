@@ -369,6 +369,8 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
       return snapshot;
     }
     if (limitsExpired(meta)) {
+      const expiredToken = await storage.readRefreshToken(meta.scopeHash).catch(() => null);
+      if (expiredToken) void revokeQuietly(expiredToken);
       return expireSession({ status: 'sign-in-required', reason: 'expired' }, meta.scopeHash);
     }
     const refreshToken = await storage.readRefreshToken(meta.scopeHash).catch(() => null);
@@ -391,6 +393,7 @@ export function createAuthService(config: PublicAuthConfig, deps: AuthDependenci
         const scopeHash = await storage.hashAccount(account.accountId);
         if (!guard()) return abandonRestore();
         if (scopeHash !== meta.scopeHash) {
+          void revokeQuietly(tokens.refreshToken);
           await expireSession({ status: 'sign-in-required' }, meta.scopeHash);
           return snapshot;
         }

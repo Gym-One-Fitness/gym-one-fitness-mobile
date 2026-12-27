@@ -21,7 +21,12 @@ export function scopedAccountQueryKey(
   _params: Record<string, never> = {},
   meta?: { url?: string; queryOptions?: { queryKey?: readonly unknown[] } },
 ): readonly ['account', PublicAuthConfig['environment'], string] | readonly unknown[] {
-  if (meta?.queryOptions?.queryKey) return meta.queryOptions.queryKey;
   if (!activeScope) throw new Error('Account query requires an active environment and session scope.');
-  return accountQueryKey(activeScope.environment, activeScope.sessionId);
+  const scoped = accountQueryKey(activeScope.environment, activeScope.sessionId);
+  const supplied = meta?.queryOptions?.queryKey;
+  if (!supplied) return scoped;
+  if (supplied.length !== 3 || supplied[0] !== scoped[0] || supplied[1] !== scoped[1] || supplied[2] !== scoped[2]) {
+    throw new Error('Account query key must match the active environment and session scope.');
+  }
+  return supplied;
 }

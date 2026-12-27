@@ -33,17 +33,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     service?.getSnapshot ?? (() => previewSnapshot),
   );
 
+  // Publish the validated scope before children render so generated account hooks
+  // read the current session key synchronously during render.
+  setAccountQueryScope(config && snapshot.status === 'signed-in' && snapshot.sessionId && snapshot.accountId
+    ? { environment: config.environment, sessionId: snapshot.sessionId }
+    : null);
+
   useEffect(() => {
     if (!service) return;
     void service.restore();
   }, [service]);
 
-  useEffect(() => {
-    setAccountQueryScope(config && snapshot.status === 'signed-in' && snapshot.sessionId && snapshot.accountId
-      ? { environment: config.environment, sessionId: snapshot.sessionId }
-      : null);
-    return () => setAccountQueryScope(null);
-  }, [config, snapshot.status, snapshot.sessionId, snapshot.accountId]);
+  useEffect(() => () => setAccountQueryScope(null), []);
 
   useEffect(() => {
     if (!config || !service) return;

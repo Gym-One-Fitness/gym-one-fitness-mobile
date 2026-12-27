@@ -239,6 +239,7 @@ test.each([
   const snapshot = await service.restore();
   expect(snapshot).toEqual({ status: 'sign-in-required', reason: 'expired' });
   expect(oidc.refresh).not.toHaveBeenCalled();
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-1');
   expect(storage.refresh.size).toBe(0);
   expect(storage.getIndex()).toBeNull();
   expect(storage.statuses.get(hash)).toBe('pending');
@@ -847,13 +848,14 @@ test('restore clears credentials when the validated API account does not match t
   storage.setIndex({ version: 1, environment: 'development', scopeHash: hash, signedInAt: start, lastRefreshAt: start });
   storage.refresh.set(hash, 'refresh-1');
   const otherAccount = '01a27100-0000-7000-8000-000000000002';
-  const { service } = createService({
+  const { service, oidc } = createService({
     storage,
     fetchImpl: apiFetch(() => response(200, { accountId: otherAccount })),
     now: () => start,
   });
   await expect(service.restore()).resolves.toEqual({ status: 'sign-in-required' });
   expect(service.getSnapshot()).toEqual({ status: 'sign-in-required' });
+  expect(oidc.revoke).toHaveBeenCalledWith('refresh-2');
   expect(storage.refresh.size).toBe(0);
   expect(storage.getIndex()).toBeNull();
 });

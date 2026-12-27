@@ -5,6 +5,7 @@ import { Text } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthProvider';
 import type { AuthSnapshot, AuthService, SignOutResult } from '@/auth/authService';
+import { useGetCurrentAccount } from '@/api/generated/gymOne';
 import { accountStorage } from '@/database/accountStorage';
 
 const mockServices: MockService[] = [];
@@ -269,4 +270,30 @@ test.each([
   expect(screen.getByRole('header', { name: heading })).toBeVisible();
   expect(screen.getByText(`Support reference: ${snapshot.traceId}`)).toBeVisible();
   expect(screen.queryByText('Account ID', { includeHiddenElements: true })).toBeNull();
+});
+
+test('generated account hook renders with the validated scope on the first signed-in AuthProvider render', async () => {
+  const accountId = '01a27100-0000-7000-8000-000000000001';
+  mockInitialSnapshot = { status: 'signed-out' };
+  function GeneratedAccountQuery() {
+    const query = useGetCurrentAccount({ query: { enabled: false } });
+    return <Text>{JSON.stringify(query.queryKey)}</Text>;
+  }
+  function GeneratedProbe() {
+    const auth = useAuth();
+    if (auth.snapshot.status !== 'signed-in') return <Text>not signed in</Text>;
+    return <GeneratedAccountQuery />;
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={client}>
+      <AuthProvider><GeneratedProbe /></AuthProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  expect(screen.getByText('not signed in')).toBeVisible();
+  await act(async () => {
+    service().setSnapshot({ status: 'signed-in', accountId, sessionId: 'session-first-render' });
+  });
+  expect(screen.getByText(JSON.stringify(['account', 'development', 'session-first-render']))).toBeVisible();
 });
