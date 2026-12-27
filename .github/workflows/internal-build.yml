@@ -1,0 +1,86 @@
+name: Mobile internal Test build
+on:
+  push:
+    branches: [test]
+permissions:
+  contents: read
+concurrency:
+  group: mobile-internal-test-build
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: npm run check
+      - run: npm test -- --preset jest-expo/android
+      - run: node --test .github/scripts/check-pr.test.mjs
+      - run: npm run api:verify
+      - run: npm run release:check
+      - run: npm run release:test
+      - name: Report production dependency advisories
+        run: npm audit --omit=dev --audit-level=critical
+
+  build:
+    needs: verify
+    if: github.ref == 'refs/heads/test'
+    environment: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .nvmrc
+      - name: Guard the protected Test source and configuration
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/test"
+          node scripts/check-release-policy.mjs
+      - name: Install pinned EAS CLI
+        env:
+          EAS_CLI_VERSION: 28.5.0
+        run: |
+          set -euo pipefail
+          npm install --global "eas-cli@${EAS_CLI_VERSION}"
+          test "$(eas --version)" = "eas-cli/${EAS_CLI_VERSION}"
+      - name: Build internal iOS Test app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$EXPO_TOKEN"
+          mkdir -p build-evidence
+          eas whoami >/dev/null
+          eas build --platform ios --profile test --non-interactive --wait --json > build-evidence/ios.json
+      - name: Build internal Android Test app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$EXPO_TOKEN"
+          mkdir -p build-evidence
+          eas whoami >/dev/null
+          eas build --platform android --profile test --non-interactive --wait --json > build-evidence/android.json
+      - name: Record build evidence
+        if: always()
+        run: node scripts/record-build-evidence.mjs --allow-incomplete --output build-evidence/record.json build-evidence/ios.json build-evidence/android.json
+      - name: Publish sanitised build evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mobile-test-build-evidence-${{ github.run_id }}
+          path: build-evidence/record.json
+          if-no-files-found: warn
+          retention-days: 30

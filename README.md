@@ -24,6 +24,20 @@ npm run check
 | A pending entry, a locked database or interrupted sign-out | [Account storage](src/database/accountStorage.ts) | [Storage tests](tests/storage.test.tsx) and [native restart checks](src/database/README.md#repeat-the-native-checks) |
 | The future authenticated request | [Account client guide](src/api/README.md) | Generate against the approved contract in a disposable checkout. The preview works without this step. |
 
+## Build variants and internal Test builds
+
+[Mobile #6](https://github.com/Gym-One-Fitness/gym-one-fitness-mobile/issues/6) sets up internal iOS and Android builds for Foundation Test. **Live EAS builds, signing, device installation and Test-backed journeys are unverified** until the project owner configures the protected credentials and API #11 supplies the Test services. See the [internal Test build runbook](docs/release-runbook.md) for setup, evidence, rollback and credential recovery.
+
+`APP_VARIANT` selects the variant. Development keeps `uk.co.gymonefitness.mobile` and `gymonefitness://`; Test uses `uk.co.gymonefitness.mobile.test` and `gymonefitness-test://oidc/callback` plus `gymonefitness-test://oidc/signed-out`. Both can be installed together. Test builds require all public `EXPO_PUBLIC_*` settings and HTTPS origins; only public configuration is embedded. Never put tokens, secrets or private signing material in `EXPO_PUBLIC_*`, `.env` files, `app.config.ts` or `eas.json`.
+
+```sh
+npm run api:verify
+npm run release:check
+npm run release:test
+```
+
+`npm run release:check` validates the internal-only EAS profiles and scans tracked files for credential filenames and secret content. `npm run release:test` tests those guards, the workflow boundaries and build-evidence sanitisation. `Mobile quality` runs these checks plus generated-client drift on every pull request and on pushes to `dev` and `test`. Only a push to the protected `test` branch runs `Mobile internal Test build`, and its EAS job requires the protected GitHub `test` environment and owner approval.
+
 ## Launch locally
 
 Use the development client for native modules including SQLCipher. The first build generates the ignored native project and downloads dependencies. Keep Metro running while using the app.

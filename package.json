@@ -15,6 +15,9 @@
     "test": "jest --runInBand",
     "check": "npm run typecheck && npm run lint && node --test tests/architecture.test.cjs && npm test",
     "api:generate": "orval",
+    "api:verify": "node scripts/verify-api-client.mjs && orval --outdated",
+    "release:check": "node scripts/check-release-policy.mjs",
+    "release:test": "node --test tests/release-policy.test.mjs tests/build-evidence.test.mjs",
     "test:e2e": "maestro test .maestro/smoke.yaml"
   },
   "dependencies": {
